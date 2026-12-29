@@ -1,0 +1,318 @@
+{
+  "revision": "working tree based on 01d3821ed893037a9414531b16d7b72801204e04",
+  "sourceSha256": "547c11b4abf87a932c1917d569a4e3db631a0c63e80b3906d4c0782fa5e1ccb4",
+  "productVersion": "1.1.2",
+  "startedAt": "2026-12-29T07:30:37.675Z",
+  "startupMs": [
+    1503,
+    1453,
+    2103,
+    1899
+  ],
+  "ports": [
+    9527,
+    9527,
+    9527,
+    9527
+  ],
+  "environment": {
+    "electron": "28.3.3",
+    "chrome": "120.0.6099.291",
+    "platform": "win32",
+    "release": "10.0.26300",
+    "cpu": "AMD Ryzen 9 9955HX 16-Core Processor",
+    "cores": 32,
+    "ramGiB": 31,
+    "compositor": "enabled"
+  },
+  "renderer": {
+    "status1": {
+      "lanes": 1,
+      "count": 100,
+      "errors": 0,
+      "p50": 2.8,
+      "p95": 5.3,
+      "p99": 5.7,
+      "perSecond": 313.2
+    },
+    "document1": {
+      "lanes": 1,
+      "count": 100,
+      "errors": 0,
+      "p50": 3.5,
+      "p95": 6,
+      "p99": 10.7,
+      "perSecond": 255.3
+    },
+    "ipcStatus1": {
+      "lanes": 1,
+      "count": 100,
+      "errors": 0,
+      "p50": 0.6,
+      "p95": 1.4,
+      "p99": 1.6,
+      "perSecond": 1531.4
+    },
+    "settingsRead1": {
+      "lanes": 1,
+      "count": 100,
+      "errors": 0,
+      "p50": 0.7,
+      "p95": 1.4,
+      "p99": 1.5,
+      "perSecond": 1239.2
+    },
+    "ipcDocument1": {
+      "lanes": 1,
+      "count": 100,
+      "errors": 0,
+      "p50": 0.9,
+      "p95": 1.5,
+      "p99": 2,
+      "perSecond": 1081.1
+    },
+    "ipcTree1": {
+      "lanes": 1,
+      "count": 100,
+      "errors": 0,
+      "p50": 5.3,
+      "p95": 7.4,
+      "p99": 10.1,
+      "perSecond": 177.9
+    },
+    "status4": {
+      "lanes": 4,
+      "count": 100,
+      "errors": 0,
+      "p50": 6.2,
+      "p95": 9.8,
+      "p99": 10.9,
+      "perSecond": 601.7
+    },
+    "document4": {
+      "lanes": 4,
+      "count": 100,
+      "errors": 0,
+      "p50": 6.8,
+      "p95": 8.4,
+      "p99": 10.2,
+      "perSecond": 584.5
+    },
+    "ipcStatus4": {
+      "lanes": 4,
+      "count": 100,
+      "errors": 0,
+      "p50": 1.2,
+      "p95": 2.3,
+      "p99": 2.5,
+      "perSecond": 2915.5
+    },
+    "settingsRead4": {
+      "lanes": 4,
+      "count": 100,
+      "errors": 0,
+      "p50": 0.9,
+      "p95": 1.5,
+      "p99": 1.8,
+      "perSecond": 3861
+    },
+    "ipcDocument4": {
+      "lanes": 4,
+      "count": 100,
+      "errors": 0,
+      "p50": 1.6,
+      "p95": 2.4,
+      "p99": 2.5,
+      "perSecond": 2386.6
+    },
+    "ipcTree4": {
+      "lanes": 4,
+      "count": 100,
+      "errors": 0,
+      "p50": 19.1,
+      "p95": 21.5,
+      "p99": 22.6,
+      "perSecond": 208.9
+    },
+    "large": {
+      "size": 164743,
+      "engine": "worker",
+      "firstMs": 87.2,
+      "statusMs": 1.6,
+      "cacheMs": 8.6
+    },
+    "treeSearch": {
+      "lanes": 1,
+      "count": 100,
+      "errors": 0,
+      "p50": 12.8,
+      "p95": 21.3,
+      "p99": 22.3,
+      "perSecond": 69.1
+    },
+    "openToFrame": {
+      "lanes": 1,
+      "count": 100,
+      "errors": 0,
+      "p50": 16.7,
+      "p95": 26.3,
+      "p99": 32.3,
+      "perSecond": 55.5
+    },
+    "openWithSidebarLoad": {
+      "lanes": 1,
+      "count": 100,
+      "errors": 0,
+      "p50": 16.7,
+      "p95": 26.4,
+      "p99": 31.1,
+      "perSecond": 56.6,
+      "sidebarRequests": 26
+    },
+    "themeCommitToFrame": {
+      "lanes": 1,
+      "count": 100,
+      "errors": 0,
+      "p50": 29.1,
+      "p95": 34.8,
+      "p99": 36.2,
+      "perSecond": 33.8
+    },
+    "settingsChanged": {
+      "receivedByNextFrame": 100,
+      "p50": 6,
+      "p95": 12.3,
+      "p99": 15
+    },
+    "scrollFrame": {
+      "lanes": 1,
+      "count": 200,
+      "errors": 0,
+      "p50": 16.6,
+      "p95": 19.7,
+      "p99": 21.6,
+      "perSecond": 60,
+      "above33ms": 0
+    },
+    "openWithSearch": {
+      "lanes": 1,
+      "count": 100,
+      "errors": 0,
+      "p50": 16.7,
+      "p95": 22.2,
+      "p99": 26.4,
+      "perSecond": 58.6
+    },
+    "search": {
+      "count": 12,
+      "matches": 226,
+      "accepted": {
+        "p50": 5.2,
+        "p95": 18.5,
+        "p99": 18.5
+      },
+      "notified": {
+        "p50": 132.6,
+        "p95": 164.5,
+        "p99": 164.5
+      },
+      "result": {
+        "p50": 138.6,
+        "p95": 193.8,
+        "p99": 193.8
+      }
+    }
+  },
+  "resources": [
+    {
+      "type": "Browser",
+      "cpu": 1.57,
+      "workingMiB": 171.9
+    },
+    {
+      "type": "GPU",
+      "cpu": 0.95,
+      "workingMiB": 235.7
+    },
+    {
+      "type": "Utility",
+      "cpu": 0.1,
+      "workingMiB": 45
+    },
+    {
+      "type": "Tab",
+      "cpu": 2.5,
+      "workingMiB": 185.9
+    }
+  ],
+  "hostBusyPercent": 22,
+  "agent": {
+    "agentStatus1": {
+      "lanes": 1,
+      "count": 100,
+      "errors": 0,
+      "p50": 1.36,
+      "p95": 2.72,
+      "p99": 3.62,
+      "perSecond": 630
+    },
+    "agentStatus4": {
+      "lanes": 4,
+      "count": 100,
+      "errors": 0,
+      "p50": 4.75,
+      "p95": 9,
+      "p99": 9.7,
+      "perSecond": 738
+    }
+  },
+  "resizeTwoFramesMs": [
+    67.55,
+    53.87,
+    50.37,
+    70.78,
+    53.28,
+    60.09,
+    51.29,
+    54.05,
+    50.39,
+    59.55,
+    62.62,
+    68.94,
+    74.56,
+    77.61,
+    65.24,
+    77.03,
+    63.35,
+    54.9,
+    65.39,
+    80.41
+  ],
+  "gpuDuringScroll": [
+    {
+      "busiestEnginePct": 5.18,
+      "dedicatedMiB": 101.8,
+      "sharedMiB": 78.3
+    },
+    {
+      "busiestEnginePct": 5.03,
+      "dedicatedMiB": 101.8,
+      "sharedMiB": 78.3
+    },
+    {
+      "busiestEnginePct": 5.69,
+      "dedicatedMiB": 101.3,
+      "sharedMiB": 78.4
+    },
+    {
+      "busiestEnginePct": 4.58,
+      "dedicatedMiB": 101.3,
+      "sharedMiB": 78.4
+    },
+    {
+      "busiestEnginePct": 4.64,
+      "dedicatedMiB": 101.3,
+      "sharedMiB": 78.4
+    }
+  ]
+}

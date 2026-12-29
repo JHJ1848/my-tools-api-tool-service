@@ -1,7 +1,7 @@
 {
   "name": "md-preview-tool",
   "private": true,
-  "version": "1.1.2",
+  "version": "1.2.0",
   "type": "module",
   "main": "dist-electron/main.js",
   "description": "现代化纯前端与内网协同 Markdown 实时预览及 API 调试桌面工具",
@@ -33,6 +33,7 @@
   "build": {
     "appId": "com.toolservice.mdpreview",
     "productName": "MDPreviewTool",
+    "asarUnpack": ["dist-electron/markdown-worker.cjs"],
     "copyright": "Copyright © 2026 MDPreviewTool. All rights reserved.",
     "msiProjectCreated": "./scripts/customize-msi.js",
     "directories": {
@@ -45,6 +46,7 @@
     "files": [
       "dist/**/*",
       "dist-electron/**/*",
+      "!dist-electron/preload.mjs",
       "resources/**/*"
     ],
     "extraResources": [
@@ -63,6 +65,10 @@
       {
         "from": "resources/icon.png",
         "to": "resources/icon.png"
+      },
+      {
+        "from": "scripts/workbench-mcp.mjs",
+        "to": "workbench-mcp.mjs"
       }
     ],
     "win": {
@@ -110,6 +116,7 @@
     "chokidar": "^3.6.0",
     "class-variance-authority": "^0.7.0",
     "clsx": "^2.1.0",
+    "dompurify": "^3.4.13",
     "highlight.js": "^11.9.0",
     "katex": "^0.16.9",
     "lucide-react": "^0.312.0",
@@ -129,9 +136,11 @@
     "@typescript-eslint/eslint-plugin": "^6.19.1",
     "@typescript-eslint/parser": "^6.19.1",
     "@vitejs/plugin-react": "^4.2.1",
+    "ajv": "^6.15.0",
     "autoprefixer": "^10.4.17",
     "electron": "^28.2.0",
     "electron-builder": "^26.15.3",
+    "esbuild": "^0.21.5",
     "eslint": "^8.56.0",
     "eslint-plugin-react-hooks": "^4.6.0",
     "eslint-plugin-react-refresh": "^0.4.5",

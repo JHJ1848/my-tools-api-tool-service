@@ -2,9 +2,14 @@ import { app, BrowserWindow, ipcMain, dialog, shell, Tray, Menu, nativeImage, cl
 import path, { dirname } from 'path'
 import { fileURLToPath } from 'url'
 import fs from 'fs'
-import os from 'os'
+import { randomUUID } from 'node:crypto'
+import { Profile, fail, recovery } from './profile'
+import { NativeBus, bool, choice, describeError, integer, object, string, type Args, type Actor } from './native'
+import { installOperations } from './operations'
+import { installReading } from './reading'
+import { safePath } from './documents'
 import chokidar, { FSWatcher } from 'chokidar'
-import { startHttpServer, stopHttpServer, isHttpServerRunning, getServerStatus, setServerOptions, getWorkspaceConfig, saveWorkspacePath, isLanSharingEnabled, setLanSharing, clearAllCache } from './server'
+import { startHttpServer, stopHttpServer, getServerStatus, serverPort, getEffectiveWorkspaceBase, isLanSharingEnabled, setLanSharing, useStartupWorkspace, clearAllCache, evictDocument } from './server'
 
 const _currentFilename = fileURLToPath(import.meta.url)
 const _currentDirname = dirname(_currentFilename)
@@ -26,54 +31,18 @@ let currentWatcher: FSWatcher | null = null
 let tray: Tray | null = null
 let isQuitting = false
 
-// Configuration Storage
-const USER_DATA_CONFIG = path.join(app.getPath('userData'), 'config.json')
-const FALLBACK_CONFIG_DIR = path.join(os.homedir(), '.tool-service')
-const FALLBACK_CONFIG = path.join(FALLBACK_CONFIG_DIR, 'config.json')
-
-/**
- * 读取本地持久化配置
- */
-function loadConfig(): Record<string, any> {
-  try {
-    if (fs.existsSync(USER_DATA_CONFIG)) {
-      const data = fs.readFileSync(USER_DATA_CONFIG, 'utf-8')
-      return JSON.parse(data)
-    }
-  } catch (e) {
-    console.error('Failed to load config from user data:', e)
+const profile = new Profile(app.getPath('userData'))
+const releaseURL = 'https://github.com/JHJ1848/my-tools-api-tool-service/releases'
+const bus = new NativeBus(getEffectiveWorkspaceBase, () => !!profile.current.agentEnabled, event => {
+  // Only desktop renderers receive the effective settings. The shared event
+  // cursor contains changed field names and revisions, never private settings.
+  const payload = event.type === 'settings.changed'
+    ? { ...event, data: { ...event.data, values: profile.current } } : event
+  for (const win of allWindows) {
+    if (!win.isDestroyed()) win.webContents.send('native:event', payload)
   }
-  try {
-    if (fs.existsSync(FALLBACK_CONFIG)) {
-      const data = fs.readFileSync(FALLBACK_CONFIG, 'utf-8')
-      return JSON.parse(data)
-    }
-  } catch (e) {
-    console.error('Failed to load config from fallback location:', e)
-  }
-  return {}
-}
-
-/**
- * 写入本地持久化配置
- */
-function saveConfig(cfg: Record<string, any>) {
-  try {
-    const dir = path.dirname(USER_DATA_CONFIG)
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
-    fs.writeFileSync(USER_DATA_CONFIG, JSON.stringify(cfg, null, 2), 'utf-8')
-  } catch (e) {
-    console.error('Failed to save config to user data:', e)
-  }
-  try {
-    if (!fs.existsSync(FALLBACK_CONFIG_DIR)) fs.mkdirSync(FALLBACK_CONFIG_DIR, { recursive: true })
-    fs.writeFileSync(FALLBACK_CONFIG, JSON.stringify(cfg, null, 2), 'utf-8')
-  } catch (e) {
-    console.error('Failed to save config to fallback location:', e)
-  }
-}
-
-let inMemoryConfig: Record<string, any> = loadConfig()
+  if (event.type === 'workspace.changed') watchWorkspace()
+})
 
 /**
  * 解析并获取可用的应用图标路径
@@ -159,7 +128,7 @@ function quitApp() {
  * 创建系统托盘 (System Tray)
  */
 function createTray() {
-  if (tray) return
+  if (tray || !profile.current.trayEnabled) return
 
   // 优先加载带有 16x16/24x24/32x32 优化图层的 ICO 或进行高质量平滑抗锯齿缩放
   const icoPath = getAppIconPath('ico')
@@ -229,15 +198,29 @@ function createWindow(pathParam?: string): BrowserWindow {
     backgroundColor: '#0d0e11',
     show: false,
     webPreferences: {
-      preload: path.join(_currentDirname, 'preload.mjs'),
+      preload: path.join(_currentDirname, 'preload.cjs'),
       nodeIntegration: false,
       contextIsolation: true,
-      sandbox: false,
+      sandbox: true,
+      zoomFactor: Number(profile.current.uiScale) / 100,
       spellcheck: false,
     },
   })
 
   allWindows.add(win)
+  // External documents never inherit the privileged preload or the app session.
+  win.webContents.on('will-navigate', (event, target) => {
+    if (target.startsWith('http://127.0.0.1:' + serverPort() + '/md-download?')) return
+    if (!trusted(target)) {
+      event.preventDefault()
+      if (/^https?:\/\//i.test(target)) void shell.openExternal(target)
+    }
+  })
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (trusted(url)) createWindow(new URL(url).searchParams.get('path') || undefined)
+    else if (/^https?:\/\//i.test(url)) void shell.openExternal(url)
+    return { action: 'deny' }
+  })
   if (!mainWindow) {
     mainWindow = win
   }
@@ -283,8 +266,8 @@ function createWindow(pathParam?: string): BrowserWindow {
 
     e.preventDefault()
 
-    const closePref = inMemoryConfig['closePreference'] // 'minimize-to-tray' | 'exit'
-    if (closePref === 'minimize-to-tray') {
+    const closePref = profile.current.closePreference // 'minimize-to-tray' | 'exit'
+    if (closePref === 'minimize-to-tray' && profile.current.trayEnabled) {
       win.hide()
       return
     } else if (closePref === 'exit') {
@@ -308,9 +291,17 @@ function createWindow(pathParam?: string): BrowserWindow {
   })
 
   startHttpServer()
-    .then(() => {
+    .then(async () => {
       if (win.isDestroyed()) return
       const { port } = getServerStatus()
+      const identity = await fetch('http://127.0.0.1:' + port + '/api/native/identity', {
+        signal: AbortSignal.timeout(3000), redirect: 'error',
+      })
+      if (!identity.ok || (await identity.json()).instanceId !== bus.instanceId) {
+        throw new Error('该端口的本机服务身份不匹配，请重试')
+      }
+      if (win.isDestroyed()) return
+      bus.announce(port)
       const url = new URL(`http://127.0.0.1:${port}/md-view`)
       if (pathParam) url.searchParams.set('path', pathParam)
       return win.loadURL(url.href)
@@ -325,549 +316,220 @@ function createWindow(pathParam?: string): BrowserWindow {
   return win
 }
 
-// ---------------- IPC HANDLERS ----------------
+function trusted(target: string) {
+  try {
+    const url = new URL(target)
+    return url.origin === 'http://127.0.0.1:' + serverPort() &&
+      ['/md-view', '/'].includes(url.pathname) && !url.username && !url.password
+  } catch { return false }
+}
 
-// 1. Dialogs & File System
-ipcMain.handle('fs:pickDirectory', async () => {
-  if (!mainWindow) return null
-  const result = await dialog.showOpenDialog(mainWindow, {
-    properties: ['openDirectory'],
-    title: '选择工作区文件夹',
+function watchWorkspace() {
+  const base = getEffectiveWorkspaceBase()
+  if (currentWatcher) void currentWatcher.close()
+  if (!fs.statSync(base, { throwIfNoEntry: false })?.isDirectory()) return
+  const ignored = new Set(['node_modules', '.git', 'dist', 'dist-electron', 'target', ...profile.ignored])
+  const watcher = chokidar.watch(base, {
+    ignored: (file: string) => path.relative(base, file).split(path.sep).some(name => name.startsWith('.') || ignored.has(name)),
+    ignoreInitial: true, depth: 10, followSymlinks: false,
   })
-  if (result.canceled || result.filePaths.length === 0) {
-    return null
-  }
-  const selected = result.filePaths[0]
-  try {
-    saveWorkspacePath(selected)
-  } catch (err) {
-    console.error('Failed to sync workspace to server config:', err)
-  }
-  return selected
-})
-
-const IGNORED_NAMES = new Set([
-  '.git',
-  '.svn',
-  '.hg',
-  'node_modules',
-  'dist',
-  'dist-electron',
-  '.idea',
-  '.vscode',
-  'target',
-  'bin',
-  'obj',
-  '.next',
-  '.cache',
-  'build',
-])
-
-interface FileNodeData {
-  name: string
-  path: string
-  isDirectory: boolean
-  children?: FileNodeData[]
-  extension?: string
-  size?: number
-  modifiedTime?: number
-}
-
-async function scanDirectory(dirPath: string, maxDepth: number = 5, currentDepth: number = 0): Promise<FileNodeData[]> {
-  if (currentDepth > maxDepth) return []
-  try {
-    const entries = await fs.promises.readdir(dirPath, { withFileTypes: true })
-    const nodes: FileNodeData[] = []
-
-    for (const entry of entries) {
-      if (IGNORED_NAMES.has(entry.name) || entry.name.startsWith('.DS_Store')) {
-        continue
-      }
-      const fullPath = path.join(dirPath, entry.name)
-
-      if (entry.isDirectory()) {
-        const children = await scanDirectory(fullPath, maxDepth, currentDepth + 1)
-        nodes.push({
-          name: entry.name,
-          path: fullPath,
-          isDirectory: true,
-          children,
-        })
-      } else {
-        const ext = path.extname(entry.name).toLowerCase()
-        try {
-          const stat = await fs.promises.stat(fullPath)
-          nodes.push({
-            name: entry.name,
-            path: fullPath,
-            isDirectory: false,
-            extension: ext,
-            size: stat.size,
-            modifiedTime: stat.mtimeMs,
-          })
-        } catch {
-          nodes.push({
-            name: entry.name,
-            path: fullPath,
-            isDirectory: false,
-            extension: ext,
-          })
-        }
-      }
-    }
-
-    // Sort: directories first, then files alphabetically
-    return nodes.sort((a, b) => {
-      if (a.isDirectory === b.isDirectory) {
-        return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' })
-      }
-      return a.isDirectory ? -1 : 1
-    })
-  } catch (err) {
-    console.error(`Error scanning directory: ${dirPath}`, err)
-    return []
-  }
-}
-
-ipcMain.handle('fs:listDirectory', async (_, dirPath: string) => {
-  if (!dirPath || !fs.existsSync(dirPath)) return []
-  return await scanDirectory(dirPath)
-})
-
-ipcMain.handle('fs:readFile', async (_, filePath: string) => {
-  try {
-    const stat = await fs.promises.stat(filePath)
-    const content = await fs.promises.readFile(filePath, 'utf-8')
-    return {
-      success: true,
-      content,
-      size: stat.size,
-      modifiedTime: stat.mtimeMs,
-      path: filePath,
-    }
-  } catch (err: any) {
-    return {
-      success: false,
-      error: err.message || '文件读取失败',
-    }
-  }
-})
-
-ipcMain.handle('fs:saveFile', async (_, filePath: string, content: string) => {
-  try {
-    const dir = path.dirname(filePath)
-    if (!fs.existsSync(dir)) {
-      await fs.promises.mkdir(dir, { recursive: true })
-    }
-    await fs.promises.writeFile(filePath, content, 'utf-8')
-    const stat = await fs.promises.stat(filePath)
-    return {
-      success: true,
-      size: stat.size,
-      modifiedTime: stat.mtimeMs,
-      path: filePath,
-    }
-  } catch (err: any) {
-    return {
-      success: false,
-      error: err.message || '文件保存失败',
-    }
-  }
-})
-
-interface SearchMatchResult {
-  file: string
-  relativePath: string
-  line: number
-  lineContent: string
-  match: string
-  preview: string
-}
-
-async function searchInDirectory(
-  baseDir: string,
-  currentDir: string,
-  query: string,
-  options: { caseSensitive?: boolean; regex?: boolean } = {}
-): Promise<SearchMatchResult[]> {
-  const results: SearchMatchResult[] = []
-  if (!query) return results
-
-  const { caseSensitive = false, regex = false } = options
-  let matchRegex: RegExp
-
-  try {
-    if (regex) {
-      matchRegex = new RegExp(query, caseSensitive ? 'g' : 'gi')
-    } else {
-      const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-      matchRegex = new RegExp(escaped, caseSensitive ? 'g' : 'gi')
-    }
-  } catch {
-    return results
-  }
-
-  async function walk(dir: string) {
-    let entries: fs.Dirent[] = []
-    try {
-      entries = await fs.promises.readdir(dir, { withFileTypes: true })
-    } catch {
-      return
-    }
-
-    for (const entry of entries) {
-      if (IGNORED_NAMES.has(entry.name)) continue
-      const fullPath = path.join(dir, entry.name)
-
-      if (entry.isDirectory()) {
-        await walk(fullPath)
-      } else {
-        const ext = path.extname(entry.name).toLowerCase()
-        // Only search markdown, text, code files
-        if (!['.md', '.markdown', '.txt', '.json'].includes(ext)) {
-          continue
-        }
-
-        try {
-          const content = await fs.promises.readFile(fullPath, 'utf-8')
-          const lines = content.split('\n')
-          const relativePath = path.relative(baseDir, fullPath)
-
-          for (let i = 0; i < lines.length; i++) {
-            const line = lines[i]
-            if (matchRegex.test(line)) {
-              results.push({
-                file: fullPath,
-                relativePath,
-                line: i + 1,
-                lineContent: line.trim(),
-                match: query,
-                preview: line.slice(0, 150),
-              })
-              if (results.length >= 200) return // Cap to 200 matches for high performance
-            }
-          }
-        } catch {
-          // ignore unreadable files
-        }
-      }
-    }
-  }
-
-  await walk(currentDir)
-  return results
-}
-
-ipcMain.handle('fs:searchWorkspace', async (_, dirPath: string, query: string, options?: any) => {
-  if (!dirPath || !query || !fs.existsSync(dirPath)) return []
-  return await searchInDirectory(dirPath, dirPath, query, options)
-})
-
-ipcMain.handle('fs:showInExplorer', async (_, targetPath: string) => {
-  if (!targetPath) return
-  try {
-    if (fs.existsSync(targetPath)) {
-      shell.showItemInFolder(targetPath)
-    }
-  } catch (err) {
-    console.error('Failed to show item in explorer:', err)
-  }
-})
-
-// Workspace Watcher
-let watchDebounceTimer: NodeJS.Timeout | null = null
-
-ipcMain.handle('fs:watchWorkspace', async (_, dirPath: string) => {
-  if (currentWatcher) {
-    await currentWatcher.close()
-    currentWatcher = null
-  }
-
-  if (!dirPath || !fs.existsSync(dirPath)) return false
-
-  try {
-    currentWatcher = chokidar.watch(dirPath, {
-      ignored: /(^|[/\\])\..|node_modules|dist|dist-electron|target|\.git/,
-      persistent: true,
-      ignoreInitial: true,
-      depth: 5,
-    })
-
-    const notifyChange = (event: string, filePath: string) => {
-      if (watchDebounceTimer) clearTimeout(watchDebounceTimer)
-      watchDebounceTimer = setTimeout(() => {
-        mainWindow?.webContents.send('workspace:changed', {
-          event,
-          path: filePath,
-        })
-      }, 300)
-    }
-
-    currentWatcher
-      .on('add', (p) => notifyChange('add', p))
-      .on('change', (p) => notifyChange('change', p))
-      .on('unlink', (p) => notifyChange('unlink', p))
-      .on('addDir', (p) => notifyChange('addDir', p))
-      .on('unlinkDir', (p) => notifyChange('unlinkDir', p))
-
-    return true
-  } catch (err) {
-    console.error('Failed to start chokidar watcher:', err)
-    return false
-  }
-})
-
-ipcMain.handle('fs:unwatchWorkspace', async () => {
-  if (currentWatcher) {
-    await currentWatcher.close()
-    currentWatcher = null
-  }
-  return true
-})
-
-// Configuration IPC
-ipcMain.handle('config:get', (_, key: string, defaultValue?: any) => {
-  return inMemoryConfig[key] !== undefined ? inMemoryConfig[key] : defaultValue
-})
-
-ipcMain.handle('config:set', (_, key: string, value: any) => {
-  inMemoryConfig[key] = value
-  saveConfig(inMemoryConfig)
-  return true
-})
-
-ipcMain.handle('config:getAll', () => {
-  return inMemoryConfig
-})
-
-ipcMain.handle('config:setAll', (_, newConfig: Record<string, any>) => {
-  inMemoryConfig = { ...inMemoryConfig, ...newConfig }
-  saveConfig(inMemoryConfig)
-  return true
-})
-
-// Window Controls & State IPC
-ipcMain.handle('window:new', (_, pathParam?: string) => {
-  createWindow(pathParam)
-  return true
-})
-
-ipcMain.handle('window:minimize', (event) => {
-  const win = BrowserWindow.fromWebContents(event.sender) || mainWindow
-  win?.minimize()
-})
-
-ipcMain.handle('window:maximize', (event) => {
-  const win = BrowserWindow.fromWebContents(event.sender) || mainWindow
-  if (!win) return
-  if (win.isMaximized()) {
-    win.unmaximize()
-  } else {
-    win.maximize()
-  }
-})
-
-ipcMain.handle('window:close', (event) => {
-  const win = BrowserWindow.fromWebContents(event.sender) || mainWindow
-  if (!win) return
-  if (allWindows.size > 1) {
-    win.close()
-    return
-  }
-  const pref = inMemoryConfig['closePreference']
-  if (pref === 'minimize-to-tray') {
-    win.hide()
-  } else if (pref === 'exit') {
-    quitApp()
-  } else {
-    win.webContents.send('app:confirm-close')
-  }
-})
-
-ipcMain.handle('window:isMaximized', (event) => {
-  const win = BrowserWindow.fromWebContents(event.sender) || mainWindow
-  return win?.isMaximized() ?? false
-})
-
-ipcMain.handle('app:restart', () => {
-  app.relaunch()
-  app.exit(0)
-})
-
-ipcMain.handle('app:zoomIn', (event) => {
-  const win = BrowserWindow.fromWebContents(event.sender) || mainWindow
-  if (win) {
-    win.webContents.setZoomLevel(win.webContents.getZoomLevel() + 0.5)
-  }
-})
-
-ipcMain.handle('app:zoomOut', (event) => {
-  const win = BrowserWindow.fromWebContents(event.sender) || mainWindow
-  if (win) {
-    win.webContents.setZoomLevel(win.webContents.getZoomLevel() - 0.5)
-  }
-})
-
-ipcMain.handle('app:zoomReset', (event) => {
-  const win = BrowserWindow.fromWebContents(event.sender) || mainWindow
-  if (win) {
-    win.webContents.setZoomLevel(0)
-  }
-})
-
-// App Close Preference IPC
-ipcMain.handle('app:getClosePreference', () => {
-  return inMemoryConfig['closePreference'] || null
-})
-
-ipcMain.handle('app:setClosePreference', (_, pref: string) => {
-  inMemoryConfig['closePreference'] = pref
-  saveConfig(inMemoryConfig)
-  return true
-})
-
-ipcMain.handle('app:performCloseAction', (_, { action, remember }: { action: 'minimize-to-tray' | 'exit'; remember?: boolean }) => {
-  if (remember) {
-    inMemoryConfig['closePreference'] = action
-    saveConfig(inMemoryConfig)
-  }
-  if (action === 'minimize-to-tray') {
-    mainWindow?.hide()
-  } else if (action === 'exit') {
-    quitApp()
-  }
-  return true
-})
-
-ipcMain.handle('server:getLanInfo', () => {
-  const { lanIp, port, lanUrl } = getServerStatus()
-  return { lanIp, port, lanUrl }
-})
-
-ipcMain.handle('server:getWorkspaceConfig', () => {
-  return getWorkspaceConfig()
-})
-
-ipcMain.handle('server:getStatus', () => {
-  return getServerStatus()
-})
-
-ipcMain.handle('server:start', async () => {
-  try {
-    if (!isHttpServerRunning()) {
-      await startHttpServer()
-    }
-    setLanSharing(true)
-    inMemoryConfig['lanServerEnabled'] = true
-    saveConfig(inMemoryConfig)
-    return { success: true, running: true, status: getServerStatus() }
-  } catch (err: any) {
-    return { success: false, running: isLanSharingEnabled(), error: err.message || String(err), status: getServerStatus() }
-  }
-})
-
-ipcMain.handle('server:stop', async () => {
-  try {
-    setLanSharing(false)
-    inMemoryConfig['lanServerEnabled'] = false
-    saveConfig(inMemoryConfig)
-    return { success: true, running: false, status: getServerStatus() }
-  } catch (err: any) {
-    return { success: false, running: isLanSharingEnabled(), error: err.message || String(err), status: getServerStatus() }
-  }
-})
-
-ipcMain.handle('server:toggle', async (_, targetState?: boolean) => {
-  try {
-    if (!isHttpServerRunning()) {
-      await startHttpServer()
-    }
-    const isRunning = isLanSharingEnabled()
-    const shouldRun = typeof targetState === 'boolean' ? targetState : !isRunning
-    setLanSharing(shouldRun)
-    if (shouldRun) {
-      clearAllCache()
-    }
-    inMemoryConfig['lanServerEnabled'] = shouldRun
-    saveConfig(inMemoryConfig)
-    return { success: true, running: shouldRun, reloaded: shouldRun, status: getServerStatus() }
-  } catch (err: any) {
-    return { success: false, running: isLanSharingEnabled(), error: err.message || String(err), status: getServerStatus() }
-  }
-})
-
-// App Lifecycle
-app.whenReady().then(() => {
-  // Register callbacks for embedded server
-  setServerOptions({
-    onDirectoryPick: async () => {
-      if (!mainWindow) return null
-      const result = await dialog.showOpenDialog(mainWindow, {
-        properties: ['openDirectory'],
-        title: '选择 Markdown 工作目录',
-      })
-      if (result.canceled || result.filePaths.length === 0) {
-        return null
-      }
-      return result.filePaths[0]
-    },
-    onMinimize: () => {
-      mainWindow?.minimize()
-    },
-    onMaximize: () => {
-      if (!mainWindow) return false
-      if (mainWindow.isMaximized()) {
-        mainWindow.unmaximize()
-        return false
-      } else {
-        mainWindow.maximize()
-        return true
-      }
-    },
-    onClose: (action?: 'minimize-to-tray' | 'exit', remember?: boolean) => {
-      if (remember && action) {
-        inMemoryConfig['closePreference'] = action
-        saveConfig(inMemoryConfig)
-      }
-      const pref = action || inMemoryConfig['closePreference']
-      if (pref === 'minimize-to-tray') {
-        mainWindow?.hide()
-      } else if (pref === 'exit') {
-        quitApp()
-      } else {
-        mainWindow?.webContents.send('app:confirm-close')
-      }
-    },
-    getClosePreference: () => inMemoryConfig['closePreference'] || null,
-    isMaximized: () => mainWindow?.isMaximized() ?? false,
-    onNewWindow: (pathParam?: string) => {
-      createWindow(pathParam)
-    },
-    onRestart: () => {
-      app.relaunch()
-      app.exit(0)
-    },
+  currentWatcher = watcher
+  watcher.on('error', () => bus.emit('watch.error', {}, 'desktop'))
+  watcher.on('all', (event, file) => {
+    if (watcher !== currentWatcher || !file.toLowerCase().endsWith('.md')) return
+    if (event === 'change') evictDocument(file)
+    else clearAllCache()
+    bus.emit('document.external', { event, path: path.relative(base, file).split(path.sep).join('/') })
   })
+}
 
-  const lanServerEnabled = inMemoryConfig['lanServerEnabled'] !== false
-  setLanSharing(lanServerEnabled)
+function byId(id?: number) {
+  const win = id ? BrowserWindow.fromId(id) : mainWindow
+  if (!win || win.isDestroyed() || !allWindows.has(win)) fail('NOT_FOUND', '目标窗口已经关闭')
+  return win
+}
 
-  createTray()
-  createWindow()
-
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createWindow()
-    } else {
-      showMainWindow()
+const awaiting = new Map<string, { windowId: number; finish: (reply: Args) => void }>()
+function render(name: string, args: Args, actor: Actor) {
+  const win = byId(args.windowId)
+  if (!trusted(win.webContents.getURL()) || win.webContents.isLoadingMainFrame()) {
+    fail('NOT_READY', '目标窗口正在加载，请稍后重试')
+  }
+  const id = randomUUID()
+  return new Promise((resolve, reject) => {
+    const unknown = () => finish({ error: { code: 'UNKNOWN_OUTCOME', message: '窗口未返回结果，请核对状态后再操作' } })
+    const timer = setTimeout(unknown, name === 'view.api.send' ? 125000 : 30000)
+    const finish = (response: Args) => {
+      clearTimeout(timer)
+      win.removeListener('closed', unknown)
+      awaiting.delete(id)
+      if (response.error) reject(Object.assign(new Error(response.error.message), response.error))
+      else resolve(response.result)
     }
+    win.once('closed', unknown)
+    awaiting.set(id, { windowId: win.id, finish })
+    win.webContents.send('native:view', { id, name, args, expectedPath: actor.workspace })
   })
+}
+
+function getInfo() {
+  const { lanIp, lanUrl, port } = getServerStatus()
+  return { version: app.getVersion(), platform: process.platform, packaged: app.isPackaged, lanIp, lanUrl, port }
+}
+
+const reading = installReading(bus, profile, byId)
+const savePreferences = installOperations(bus, profile, {
+  info: getInfo,
+  script: app.isPackaged ? path.join(process.resourcesPath, 'workbench-mcp.mjs') :
+    path.join(_currentDirname, '../scripts/workbench-mcp.mjs'),
+  apply: (next, changed) => {
+    if (changed.includes('startOnLogin')) app.setLoginItemSettings({ openAtLogin: !!next.startOnLogin })
+    if (changed.includes('trayEnabled')) {
+      if (next.trayEnabled) createTray()
+      else {
+        if (![...allWindows].some(win => win.isVisible())) showMainWindow()
+        tray?.destroy()
+        tray = null
+      }
+    }
+    if (changed.includes('uiScale')) {
+      for (const win of allWindows) win.webContents.setZoomFactor(Number(next.uiScale) / 100)
+    }
+    if (changed.includes('ignorePatterns')) watchWorkspace()
+    reading.preferences(changed)
+  },
+  async pick(windowId) {
+    const result = await dialog.showOpenDialog(byId(windowId), { properties: ['openDirectory'], title: '选择工作区文件夹' })
+    return result.canceled ? null : result.filePaths[0]
+  },
+  reveal: location => shell.showItemInFolder(location),
+  render,
 })
 
-app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin' && isQuitting) {
-    stopHttpServer()
-    app.quit()
+function state(win: BrowserWindow) {
+  return { windowId: win.id, maximized: win.isMaximized(), minimized: win.isMinimized(),
+    visible: win.isVisible(), zoom: win.webContents.getZoomFactor(), focused: win.isFocused() }
+}
+const targetWindow = object({ windowId: integer }, ['windowId'])
+bus.add('window.list', '列出桌面窗口和实际状态', '窗口列表', 'read', object(), () => [...allWindows].map(state))
+bus.add('window.new', '打开当前工作区的新窗口，可指定文档路径', '新建窗口', 'sensitive', object({ path: string }), args => {
+  if (args.path) safePath(getEffectiveWorkspaceBase(), args.path, 'file')
+  return state(createWindow(args.path))
+})
+bus.add('window.state', '读取指定窗口的可见性、缩放及最大化状态', '窗口状态', 'read', targetWindow, args => state(byId(args.windowId)))
+bus.add('window.show', '请求显示并聚焦指定窗口', '托盘打开工作台', 'sensitive', targetWindow, args => {
+  const win = byId(args.windowId)
+  if (win.isMinimized()) win.restore()
+  win.show()
+  win.focus()
+  return state(win)
+})
+bus.add('window.minimize', '最小化指定窗口', '最小化', 'sensitive', targetWindow, args => {
+  const win = byId(args.windowId)
+  win.minimize()
+  return { windowId: win.id, requested: 'minimize' }
+})
+bus.add('window.maximize', '切换或指定最大化状态', '最大化 / 还原', 'sensitive',
+  object({ windowId: integer, enabled: bool }, ['windowId']), args => {
+    const win = byId(args.windowId)
+    const maximize = args.enabled ?? !win.isMaximized()
+    if (maximize) win.maximize()
+    else win.unmaximize()
+    return { windowId: win.id, requested: maximize ? 'maximize' : 'restore' }
+  })
+bus.add('window.zoom', '调整界面缩放，所有窗口使用一致比例', '放大、缩小、还原', 'write',
+  object({ windowId: integer, action: choice('in', 'out', 'reset') }, ['windowId', 'action']), args => {
+    byId(args.windowId)
+    const steps = [80, 90, 100, 110, 125, 150]
+    const next = args.action === 'reset' ? 100 : steps[Math.max(0, Math.min(steps.length - 1,
+      steps.indexOf(Number(profile.current.uiScale)) + (args.action === 'in' ? 1 : -1)))]
+    savePreferences({ uiScale: next }, profile.revision, bus.desktop())
+    return { uiScale: next }
+  })
+bus.add('window.close', '依照用户偏好关闭窗口或请求确认', '关闭窗口', 'sensitive', targetWindow, args => {
+  const win = byId(args.windowId)
+  setImmediate(() => { if (!win.isDestroyed()) win.close() })
+  return { requested: true }
+})
+bus.add('window.performClose', '选择托盘、退出或取消关闭，需用户授权', '关闭确认 / 取消', 'sensitive',
+  object({ windowId: integer, action: choice('minimize-to-tray', 'exit', 'cancel'), remember: bool }, ['windowId', 'action']), (args, actor) => {
+    const win = byId(args.windowId)
+    if (args.action === 'cancel') return render('window.dismissClose', args, actor)
+    if (args.action === 'minimize-to-tray' && !profile.current.trayEnabled) fail('INVALID_INPUT', '系统托盘未开启')
+    if (args.remember) savePreferences({ closePreference: args.action }, profile.revision, bus.desktop())
+    if (args.action === 'exit') setTimeout(quitApp, 150)
+    else win.hide()
+    return { requested: args.action }
+  })
+bus.add('app.restart', '请求重新启动应用', '重启应用', 'sensitive', object(), () => {
+  setTimeout(() => { app.relaunch(); quitApp() }, 150)
+  return { requested: true }
+})
+bus.add('app.info', '应用版本、平台和实际共享地址', '关于', 'read', object(), (_, actor) => ({
+  ...getInfo(), ...(actor.access === 'owner' ? { dataPath: path.dirname(profile.file) } : {}),
+}))
+bus.add('app.diagnostics', '脱敏运行状态，不含目录、文档、令牌或局域网地址', '复制诊断信息', 'read', object(), () => ({
+  version: app.getVersion(), platform: process.platform, architecture: process.arch, electron: process.versions.electron,
+  windows: allWindows.size, lanSharing: isLanSharingEnabled(), uptimeSeconds: Math.floor(process.uptime()),
+  port: serverPort(), agentEnabled: profile.current.agentEnabled, recoveredFiles: [...recovery],
+}))
+bus.add('app.checkUpdate', '向项目 GitHub 查询最新正式版', '检查更新', 'sensitive', object(), async () => {
+  try {
+    const res = await fetch('https://api.github.com/repos/JHJ1848/my-tools-api-tool-service/releases/latest',
+      { signal: AbortSignal.timeout(10000), headers: { 'User-Agent': 'MDPreviewTool' } })
+    if (res.ok) {
+      const data = await res.json()
+      if (typeof data.tag_name === 'string' && /^v?\d+\.\d+\.\d+$/.test(data.tag_name)) {
+        return { version: data.tag_name.replace(/^v/, ''), url: releaseURL + '/tag/' + data.tag_name }
+      }
+    }
+  } catch { /* Show a stable, localized error without private network details. */ }
+  fail('OFFLINE', '暂时无法检查更新，请稍后重试或查看发行说明')
+})
+bus.add('app.openReleases', '在浏览器打开项目发行说明', '发行说明', 'sensitive', object(), async () => {
+  await shell.openExternal(releaseURL)
+  return { opened: true }
+})
+
+function sender(event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent) {
+  if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame || !trusted(event.senderFrame.url)) {
+    fail('FORBIDDEN', '仅限本机工作台窗口')
+  }
+  return byId(BrowserWindow.fromWebContents(event.sender)?.id)
+}
+ipcMain.on('native:window', event => {
+  try { event.returnValue = sender(event).id } catch { event.returnValue = null }
+})
+ipcMain.handle('native:call', async (event, name, args = {}) => {
+  try {
+    const actor = bus.desktop(sender(event).id)
+    if (name === 'native.operations') return { ok: true, result: bus.list(actor) }
+    return { ok: true, result: await bus.call(actor, name, args) }
+  } catch (e) {
+    return { ok: false, error: describeError(e) }
   }
 })
+ipcMain.on('native:reply', (event, id, response) => {
+  const item = awaiting.get(id)
+  if (item && item.windowId === BrowserWindow.fromWebContents(event.sender)?.id && event.senderFrame === event.sender.mainFrame) {
+    item.finish(response)
+  }
+})
+
+if (!app.requestSingleInstanceLock()) app.quit()
+else {
+  app.on('second-instance', () => { if (app.isReady()) showMainWindow() })
+  app.whenReady().then(() => {
+    if (!profile.current.restoreWorkspace) useStartupWorkspace(String(profile.current.defaultWorkspace))
+    profile.restoreAccess(getEffectiveWorkspaceBase())
+    setLanSharing(Boolean(profile.current.lanServerEnabled))
+    createTray()
+    createWindow()
+    watchWorkspace()
+    app.on('activate', showMainWindow)
+  })
+}
+
+app.on('before-quit', () => { isQuitting = true; reading.flush() })
+app.on('window-all-closed', () => { if (isQuitting) stopHttpServer() })
 

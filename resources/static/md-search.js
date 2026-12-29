@@ -93,7 +93,7 @@ function bindLocalSearchEvents() {
     });
 }
 
-function openLocalSearch() {
+function openLocalSearch({ query, caseSensitive, wholeWord, focus = true } = {}) {
     const wrapper = document.querySelector('.local-search-wrapper');
     if (!wrapper) return;
 
@@ -101,12 +101,18 @@ function openLocalSearch() {
     updateLocalSearchPosition();
 
     const input = document.getElementById('localSearchInput');
-    input.focus();
-    input.select();
+    if (query !== undefined) input.value = query;
+    if (caseSensitive !== undefined) document.getElementById('localSearchCaseSensitive').checked = caseSensitive;
+    if (wholeWord !== undefined) document.getElementById('localSearchWholeWord').checked = wholeWord;
+    if (focus) {
+        input.focus();
+        input.select();
+    }
 
     if (input.value.trim()) {
         performLocalSearch();
     } else {
+        clearSearchHighlights();
         updateSearchCount();
     }
 }
@@ -347,7 +353,8 @@ function escapeRegExp(string) {
 let shiftPressCount = 0;
 let shiftPressTimer = null;
 let globalSearchResults = [];
-let allMdFiles = [];
+let globalSearchController = null;
+let globalSearchTimer = null;
 let globalSearchInitialized = false;
 
 function initGlobalSearch() {
@@ -388,125 +395,200 @@ function initGlobalSearch() {
         }
     });
 
-    document.getElementById('globalSearchInput').addEventListener('input', performGlobalSearch);
+    document.getElementById('globalSearchInput').addEventListener('input', () => {
+        cancelGlobalSearch();
+        globalSearchTimer = setTimeout(() => performGlobalSearch().catch(showSearchFailure), 120);
+    });
+    searchModal.addEventListener('keydown', event => {
+        if (event.key === 'Escape') closeGlobalSearch();
+    });
     globalSearchInitialized = true;
 }
 
-function openGlobalSearch() {
-    const modal = document.getElementById('globalSearchModal');
-    if (!modal) return;
+function openGlobalSearch({ query, focus = true } = {}) {
+    initGlobalSearch();
+    document.getElementById('globalSearchModal').style.display = 'flex';
+    const input = document.getElementById('globalSearchInput');
+    if (query !== undefined) input.value = query;
+    if (focus) input.focus();
+    const search = performGlobalSearch();
+    // Keyboard launches have no caller waiting to receive the error.
+    if (focus) search.catch(showSearchFailure);
+    return search;
+}
 
-    modal.style.display = 'flex';
-    document.getElementById('globalSearchInput').focus();
-    loadAllMdFiles();
+function cancelGlobalSearch() {
+    clearTimeout(globalSearchTimer);
+    globalSearchController?.abort();
+    globalSearchController = null;
 }
 
 function closeGlobalSearch() {
+    cancelGlobalSearch();
+    globalSearchResults = [];
     const modal = document.getElementById('globalSearchModal');
     if (!modal) return;
-
     modal.style.display = 'none';
     document.getElementById('globalSearchInput').value = '';
     document.getElementById('globalSearchCount').textContent = '';
-    document.getElementById('globalSearchResults').innerHTML = '';
+    document.getElementById('globalSearchResults').replaceChildren();
 }
 
-function loadAllMdFiles() {
-    fetch('/md-list')
-        .then(response => response.json())
-        .then(files => {
-            allMdFiles = files;
-            performGlobalSearch();
-        });
+function showSearchFailure(error) {
+    if (error.name === 'AbortError') return;
+    document.getElementById('globalSearchCount').textContent = '未能完成搜索，请刷新后重试';
 }
 
-function performGlobalSearch() {
-    const searchText = document.getElementById('globalSearchInput').value.trim();
-    const resultsContainer = document.getElementById('globalSearchResults');
-    const countContainer = document.getElementById('globalSearchCount');
-
-    if (!searchText) {
-        countContainer.textContent = '';
-        resultsContainer.innerHTML = '';
-        return;
+// Only retain the matching lines. Avoid the previous all-project Promise.all,
+// which kept the full contents of every matching document in memory.
+async function searchDesktop(query, limit, signal) {
+    const { id } = await window.nativeCall('task.search', { query, limit });
+    let resolve;
+    const done = new Promise(wake => { resolve = wake; });
+    const observe = e => {
+        if (e.detail.type === 'task.finished' && e.detail.data.id === id) resolve();
+    };
+    const cancel = () => {
+        window.nativeCall('task.cancel', { id }).catch(() => {});
+        resolve();
+    };
+    window.addEventListener('native-event', observe);
+    signal.addEventListener('abort', cancel, { once: true });
+    try {
+        if (signal.aborted) cancel();
+        signal.throwIfAborted();
+        let job = await window.nativeCall('task.status', { id });
+        if (job.status === 'running') {
+            await done;
+            signal.throwIfAborted();
+            job = await window.nativeCall('task.status', { id });
+        }
+        if (job.status !== 'completed') throw new Error(job.error?.message || '搜索已结束');
+        return job.result;
+    } finally {
+        window.removeEventListener('native-event', observe);
+        signal.removeEventListener('abort', cancel);
     }
+}
 
+async function performGlobalSearch() {
+    cancelGlobalSearch();
+    const query = document.getElementById('globalSearchInput').value.trim();
+    const results = document.getElementById('globalSearchResults');
+    const count = document.getElementById('globalSearchCount');
+    results.replaceChildren();
     globalSearchResults = [];
-    const searchPromises = allMdFiles.map(file => {
-        return fetch('/md-content?path=' + encodeURIComponent(file))
-            .then(response => response.text())
-            .then(content => {
-                const lines = content.split('\n');
-                const matches = [];
-                lines.forEach((line, idx) => {
-                    if (line.toLowerCase().includes(searchText.toLowerCase())) {
-                        matches.push({
-                            lineNumber: idx + 1,
-                            content: line
-                        });
+    count.textContent = query ? '正在搜索…' : '';
+    if (!query) return { files: [], total: 0, truncated: false, skipped: 0 };
+
+    const controller = new AbortController();
+    globalSearchController = controller;
+    const signal = controller.signal;
+    const needle = query.toLocaleLowerCase();
+    const base = currentWorkspaceConfig?.effectivePath;
+    const maxMatches = 500;
+    const rows = [];
+    let cursor = 0;
+    let total = 0;
+    let skipped = 0;
+    let truncated = false;
+
+    function checkActive() {
+        if (base !== currentWorkspaceConfig?.effectivePath || signal.aborted) {
+            controller.abort();
+            throw new DOMException('搜索已取消', 'AbortError');
+        }
+    }
+    try {
+        function snippet(line, lineNumber) {
+            const offset = line.toLowerCase().indexOf(needle);
+            if (offset < 0) return null;
+            const start = Math.max(offset - 90, 0);
+            const end = offset + query.length + 90;
+            return {
+                lineNumber,
+                before: (start ? '…' : '') + line.slice(start, offset),
+                match: line.slice(offset, offset + query.length),
+                after: line.slice(offset + query.length, end) + (line.length > end ? '…' : '')
+            };
+        }
+        if (window.nativeCall) {
+            const result = await searchDesktop(query, maxMatches, signal);
+            checkActive();
+            const groups = new Map();
+            for (const hit of result.matches) {
+                const part = snippet(hit.text, hit.line);
+                if (!part) continue;
+                if (!groups.has(hit.path)) groups.set(hit.path, { file: hit.path, matches: [] });
+                groups.get(hit.path).matches.push(part);
+                total++;
+            }
+            truncated = result.truncated;
+            rows.push(...groups.values());
+        } else {
+            const index = await fetch('/md-list', { signal });
+            if (!index.ok) throw new Error('目录读取失败');
+            const files = await index.json();
+            checkActive();
+            async function worker() {
+                while (cursor < files.length && !truncated) {
+                    checkActive();
+                    const i = cursor++;
+                    const file = files[i];
+                    const response = await fetch('/md-content?path=' + encodeURIComponent(file), { signal });
+                    if (!response.ok) { skipped++; continue; }
+                    const text = await response.text();
+                    checkActive();
+                    const matches = [];
+                    let number = 0;
+                    for (const line of text.split('\n')) {
+                        const part = snippet(line, ++number);
+                        if (!part) continue;
+                        if (total >= maxMatches) { truncated = true; break; }
+                        matches.push(part);
+                        total++;
                     }
-                });
-                if (matches.length > 0) {
-                    globalSearchResults.push({
-                        file: file,
-                        matches: matches,
-                        count: matches.length,
-                        allLines: lines
-                    });
+                    if (matches.length) rows[i] = { file, matches };
+                }
+            }
+            await Promise.all(Array.from({ length: Math.min(files.length, 4) }, worker));
+        }
+        checkActive();
+        globalSearchResults = rows.filter(Boolean);
+        count.textContent = (truncated ? '仅显示前 ' : '') + total + ' 个匹配'
+            + (skipped ? ' · ' + skipped + ' 个文件不可用' : '');
+        const fragment = document.createDocumentFragment();
+        for (const result of globalSearchResults) {
+            const item = document.createElement('div');
+            item.className = 'global-result-item';
+            item.innerHTML = '<div class="global-result-header" tabindex="0" role="button" aria-expanded="false">'
+                + '<span class="global-result-name">' + escapeHtml(result.file) + '</span>'
+                + '<span class="global-result-count">' + result.matches.length + ' 个匹配</span></div>'
+                + '<div class="global-result-content" style="display:none;">'
+                + result.matches.map(m => '<div class="global-match-line"><div class="line-number">' + m.lineNumber
+                    + '</div><div class="line-content"><pre>' + escapeHtml(m.before)
+                    + '<span class="global-highlight">' + escapeHtml(m.match) + '</span>'
+                    + escapeHtml(m.after) + '</pre></div></div>').join('') + '</div>';
+            const header = item.firstElementChild;
+            header.addEventListener('click', () => toggleGlobalResult(header));
+            header.addEventListener('keydown', event => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault();
+                    toggleGlobalResult(header);
                 }
             });
-    });
-
-    Promise.all(searchPromises).then(() => {
-        const totalMatches = globalSearchResults.reduce((sum, r) => sum + r.count, 0);
-        countContainer.innerHTML = `<span class="match-count">${totalMatches} 个匹配</span>`;
-
-        resultsContainer.innerHTML = globalSearchResults.map(result => {
-            const fileName = result.file.split(/[\\/]/).pop();
-            return `
-                <div class="global-result-item">
-                    <div class="global-result-header" onclick="toggleGlobalResult(this)">
-                        <span class="global-result-name">${escapeHtml(fileName)}</span>
-                        <span class="global-result-count">${result.count} 个匹配</span>
-                    </div>
-                    <div class="global-result-content" style="display:none;">
-                        ${result.matches.map(m => {
-                            const contextLines = getContextLines(result.allLines, m.lineNumber);
-                            return `
-                                <div class="global-match-line">
-                                    <div class="line-number">${m.lineNumber}</div>
-                                    <div class="line-content">
-                                        <pre>${highlightMatch(escapeHtml(contextLines.before + m.content + contextLines.after), searchText)}</pre>
-                                    </div>
-                                </div>
-                            `;
-                        }).join('')}
-                    </div>
-                </div>
-            `;
-        }).join('');
-    });
-}
-
-function getContextLines(allLines, lineNum) {
-    const idx = lineNum - 1;
-    const beforeLines = [];
-    const afterLines = [];
-
-    for (let i = 1; i <= 10; i++) {
-        if (idx - i >= 0) beforeLines.unshift(allLines[idx - i]);
-        if (idx + i < allLines.length) afterLines.push(allLines[idx + i]);
+            result.header = header;
+            fragment.appendChild(item);
+        }
+        results.appendChild(fragment);
+        return {
+            files: globalSearchResults.map(({ file, matches }) => ({ path: file, lines: matches.map(m => m.lineNumber) })),
+            total, truncated, skipped
+        };
+    } finally {
+        controller.abort();
+        if (globalSearchController === controller) globalSearchController = null;
     }
-
-    return {
-        before: beforeLines.join('\n'),
-        after: afterLines.join('\n')
-    };
-}
-
-function highlightMatch(text, searchText) {
-    const regex = new RegExp('(' + escapeRegExp(searchText) + ')', 'gi');
-    return text.replace(regex, '<span class="global-highlight">$1</span>');
 }
 
 function escapeHtml(text) {
@@ -518,9 +600,10 @@ function escapeHtml(text) {
         .replace(/'/g, '&#39;');
 }
 
-function toggleGlobalResult(header) {
+function toggleGlobalResult(header, expanded = header.nextElementSibling.style.display === 'none') {
     const content = header.nextElementSibling;
-    content.style.display = content.style.display === 'none' ? 'block' : 'none';
+    content.style.display = expanded ? 'block' : 'none';
+    header.setAttribute('aria-expanded', String(expanded));
 }
 
 // 标题跳转对话框

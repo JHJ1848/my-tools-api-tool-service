@@ -1,70 +1,60 @@
 import { contextBridge, ipcRenderer } from 'electron'
 
-const electronAPI = {
-  // File System
-  pickDirectory: () => ipcRenderer.invoke('fs:pickDirectory'),
-  listDirectory: (dirPath: string) => ipcRenderer.invoke('fs:listDirectory', dirPath),
-  readFile: (filePath: string) => ipcRenderer.invoke('fs:readFile', filePath),
-  saveFile: (filePath: string, content: string) => ipcRenderer.invoke('fs:saveFile', filePath, content),
-  searchWorkspace: (dirPath: string, query: string, options?: { caseSensitive?: boolean; regex?: boolean }) =>
-    ipcRenderer.invoke('fs:searchWorkspace', dirPath, query, options),
-  showInExplorer: (targetPath: string) => ipcRenderer.invoke('fs:showInExplorer', targetPath),
-  watchWorkspace: (dirPath: string) => ipcRenderer.invoke('fs:watchWorkspace', dirPath),
-  unwatchWorkspace: () => ipcRenderer.invoke('fs:unwatchWorkspace'),
-  onWorkspaceChange: (callback: (data: { event: string; path: string }) => void) => {
-    const handler = (_: any, data: { event: string; path: string }) => callback(data)
-    ipcRenderer.on('workspace:changed', handler)
-    return () => {
-      ipcRenderer.removeListener('workspace:changed', handler)
-    }
-  },
+const windowId = ipcRenderer.sendSync('native:window')
+type Args = Record<string, unknown>
 
-  // Configuration
-  getConfig: (key: string, defaultValue?: any) => ipcRenderer.invoke('config:get', key, defaultValue),
-  setConfig: (key: string, value: any) => ipcRenderer.invoke('config:set', key, value),
-  getAllConfig: () => ipcRenderer.invoke('config:getAll'),
-  setAllConfig: (config: Record<string, any>) => ipcRenderer.invoke('config:setAll', config),
-
-  // Window Controls & Lifecycle
-  newWindow: (path?: string) => ipcRenderer.invoke('window:new', path),
-  restartApp: () => ipcRenderer.invoke('app:restart'),
-  minimizeWindow: () => ipcRenderer.invoke('window:minimize'),
-  maximizeWindow: () => ipcRenderer.invoke('window:maximize'),
-  closeWindow: () => ipcRenderer.invoke('window:close'),
-  isMaximized: () => ipcRenderer.invoke('window:isMaximized'),
-  zoomIn: () => ipcRenderer.invoke('app:zoomIn'),
-  zoomOut: () => ipcRenderer.invoke('app:zoomOut'),
-  zoomReset: () => ipcRenderer.invoke('app:zoomReset'),
-  getClosePreference: () => ipcRenderer.invoke('app:getClosePreference'),
-  setClosePreference: (pref: string) => ipcRenderer.invoke('app:setClosePreference', pref),
-  performCloseAction: (action: 'minimize-to-tray' | 'exit', remember?: boolean) =>
-    ipcRenderer.invoke('app:performCloseAction', { action, remember }),
-  onConfirmClose: (callback: () => void) => {
-    const handler = () => callback()
-    ipcRenderer.on('app:confirm-close', handler)
-    return () => {
-      ipcRenderer.removeListener('app:confirm-close', handler)
-    }
-  },
-  onMaximizeChange: (callback: (isMax: boolean) => void) => {
-    const handler = (_: any, isMax: boolean) => callback(isMax)
-    ipcRenderer.on('window:maximize-change', handler)
-    return () => {
-      ipcRenderer.removeListener('window:maximize-change', handler)
-    }
-  },
-
-  // Server & LAN
-  getLanInfo: () => ipcRenderer.invoke('server:getLanInfo'),
-  getServerWorkspaceConfig: () => ipcRenderer.invoke('server:getWorkspaceConfig'),
-  getServerStatus: () => ipcRenderer.invoke('server:getStatus'),
-  startServer: () => ipcRenderer.invoke('server:start'),
-  stopServer: () => ipcRenderer.invoke('server:stop'),
-  toggleServer: (targetState?: boolean) => ipcRenderer.invoke('server:toggle', targetState),
-
-  // Platform
-  platform: process.platform,
+async function call(name: string, args: Args = {}) {
+  const result = await ipcRenderer.invoke('native:call', name, args)
+  if (!result.ok) throw new Error(result.error.message)
+  return result.result
+}
+function listen(channel: string, callback: (value: any) => void) {
+  const handler = (_: unknown, value: any) => callback(value)
+  ipcRenderer.on(channel, handler)
+  return () => { ipcRenderer.removeListener(channel, handler) }
 }
 
-contextBridge.exposeInMainWorld('electronAPI', electronAPI)
+if (windowId) {
+  contextBridge.exposeInMainWorld('electronAPI', {
+    windowId,
+    nativeCall: (name: string, args: Args) => ipcRenderer.invoke('native:call', name, args),
+    onNativeEvent: (callback: (event: Args) => void) => listen('native:event', callback),
+    onViewAction: (callback: (event: Args) => Promise<Args>) => listen('native:view', async request => {
+      try {
+        ipcRenderer.send('native:reply', request.id, await callback(request))
+      } catch (e) {
+        ipcRenderer.send('native:reply', request.id, { error: { code: 'RENDERER_ERROR', message: String(e) } })
+      }
+    }),
+    pickDirectory: async () => {
+      const { revision } = await call('workspace.get')
+      const result = await call('workspace.pick', { revision })
+      return result.cancelled ? null : result.effectivePath
+    },
+    newWindow: (path?: string) => call('window.new', path ? { path } : {}),
+    restartApp: () => call('app.restart'),
+    minimizeWindow: () => call('window.minimize', { windowId }),
+    maximizeWindow: () => call('window.maximize', { windowId }),
+    closeWindow: () => call('window.close', { windowId }),
+    isMaximized: async () => (await call('window.state', { windowId })).maximized,
+    zoomIn: () => call('window.zoom', { windowId, action: 'in' }),
+    zoomOut: () => call('window.zoom', { windowId, action: 'out' }),
+    zoomReset: () => call('window.zoom', { windowId, action: 'reset' }),
+    getClosePreference: async () => (await call('settings.get')).values.closePreference,
+    setClosePreference: async (pref: string) => {
+      const { revision } = await call('settings.get')
+      return call('settings.update', { changes: { closePreference: pref || 'ask' }, revision })
+    },
+    performCloseAction: (action: string, remember = false) => call('window.performClose', { windowId, action, remember }),
+    onConfirmClose: (callback: () => void) => listen('app:confirm-close', callback),
+    onMaximizeChange: (callback: (isMax: boolean) => void) => listen('window:maximize-change', callback),
+    getServerWorkspaceConfig: () => call('workspace.get'),
+    getServerStatus: () => call('server.status'),
+    toggleServer: async (enabled?: boolean) => {
+      const { values, revision } = await call('settings.get')
+      return call('server.share', { revision, enabled: enabled ?? !values.lanServerEnabled })
+    },
+    platform: process.platform,
+  })
+}
 

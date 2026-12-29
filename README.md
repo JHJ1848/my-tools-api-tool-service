@@ -2,6 +2,12 @@
 
 > 🚀 专为 Windows 系统打造的轻量级 Markdown 预览工作台，支持原生桌面客户端运行、局域网一键协同共享与原生文件选择。
 
+**[下载 MDPreviewTool v1.2.0](https://github.com/JHJ1848/my-tools-api-tool-service/releases/tag/v1.2.0)**　新版提供本地 MCP、黑白玻璃工作台和设置中心。在「设置 → AI 与 Agent」里按项目授权，即可让编程 Agent 与你在同一个工作区阅读、检索、修改文档和调试接口。
+
+**升级提示**　局域网访客仅能阅读和下载。需要共享时请重新确认目录并开启共享。旧版无凭据写入脚本需要迁移到[带授权和版本校验的原生接口](docs/NATIVE_OPERATIONS.md#旧调用方迁移)。
+
+[连接 Agent](docs/MCP_CLIENT.md) · [操作契约与验收](docs/NATIVE_OPERATIONS.md) · [界面和性能对照](docs/evidence/bench/README.md) · [产品整改计划](docs/PRODUCT_REDESIGN.md)
+
 ---
 
 ## 📦 下载安装（正式发行版）
@@ -22,7 +28,7 @@
 ### 版本与更新
 
 - 遵循 [语义化版本](https://semver.org/lang/zh-CN/)，变更记录见 [CHANGELOG.md](CHANGELOG.md)
-- 发布新版本：本地执行 `npm run release -- 1.2.0 "备注"`（自动构建全部产物并发布），
+- 发布新版本：本地执行 `npm run release -- 1.2.1 "备注"`（自动构建全部产物并发布），
   或直接推送 `v*` 标签由 GitHub Actions 自动构建发布
 
 ---
@@ -77,7 +83,7 @@ npm run dist:portable # 单文件便携版 exe
 npm run dist:zip      # 绿色目录版 zip
 
 # 5. 一键发布新版本 (改版本号 → 构建 → 提交打 tag → 推送 → GitHub Release)
-npm run release -- 1.2.0
+npm run release -- 1.2.1
 npm run release:dry                 # 在临时目录预检下一个补丁版本
 
 # 6. 直接运行已编译的桌面客户端
@@ -95,6 +101,6 @@ npm run release:dry                 # 在临时目录预检下一个补丁版本
    - **智能关闭拦截**：关闭时可选择“最小化到系统托盘（保持后台共享）”或“彻底退出”，支持“记住我的选择”；
    - **Windows 原生目录选择**：点击左上角 `📁` 即可呼出系统文件夹选择对话框，自动递归全量扫描子层级 `.md` 文件并自动定位打开首篇文档。
 2. **内网 / 局域网 HTTP 协同**：
-   - 后台启动 HTTP 服务，优先监听 `9527`，被占用时自动选择空闲端口。局域网内的用户可通过工作台或系统托盘复制的分享链接访问。
+   - 默认仅限本机使用，首选端口为 `9527`，被占用时自动选择空闲端口。主动共享后，可从工作台或系统托盘复制只读链接。切换工作区会暂停共享。
 3. **精准 Markdown 渲染与接口保护**：
    - 多下划线 URL 路径（如 `/ssda/grading_standard/delete_by_name`）与蛇形字段严格字面量呈现，彻底杜绝下划线丢失或斜体误转。

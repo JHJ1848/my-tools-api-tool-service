@@ -1,0 +1,74 @@
+{
+  "generatedAt": "2026-12-29T09:40:43.040Z",
+  "command": "node scripts/check-view.cjs --evidence",
+  "runtime": {
+    "node": "v24.11.1",
+    "chromium": "148.0.7778.96"
+  },
+  "scope": "Chromium headless，真实本机 HTTP 服务、工作台页面和渲染器原生接口，剪贴板为内存替身。不包含系统窗口、MCP 或安装包。",
+  "passed": 30,
+  "total": 30,
+  "operations": [
+    "view.api.cancel",
+    "view.api.clear",
+    "view.api.configure",
+    "view.api.edit",
+    "view.api.import",
+    "view.api.response",
+    "view.api.result",
+    "view.api.section",
+    "view.api.send",
+    "view.api.state",
+    "view.api.tab",
+    "view.copy",
+    "view.download",
+    "view.find",
+    "view.fold",
+    "view.heading",
+    "view.history.clear",
+    "view.layout",
+    "view.menu",
+    "view.mode",
+    "view.open",
+    "view.outline",
+    "view.position",
+    "view.refresh",
+    "view.search",
+    "view.state",
+    "view.tabs.close",
+    "view.tree.folder",
+    "view.tree.reveal",
+    "view.tree.search"
+  ],
+  "layouts": [
+    {
+      "width": 390,
+      "height": 844,
+      "deviceScaleFactor": 1,
+      "colorScheme": "light"
+    },
+    {
+      "width": 1024,
+      "height": 720,
+      "deviceScaleFactor": 1.25,
+      "colorScheme": "dark"
+    },
+    {
+      "width": 1440,
+      "height": 900,
+      "deviceScaleFactor": 1.5,
+      "colorScheme": "light"
+    }
+  ],
+  "errors": [],
+  "checks": {
+    "guest": "verified read-only access using 127.0.0.2, denied before and after sharing",
+    "duplicateCalls": 2,
+    "observedSends": 1,
+    "cancelled": "UNKNOWN_OUTCOME",
+    "staleRevision": "CONFLICT",
+    "staleWorkspace": "WORKSPACE_CHANGED",
+    "lateEditResponseStored": false,
+    "lateNavigationResponseStored": false
+  }
+}

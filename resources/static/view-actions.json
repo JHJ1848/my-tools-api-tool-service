@@ -1,0 +1,429 @@
+[
+  {
+    "name": "view.menu", "risk": "write", "entry": "文件、视图、窗口及标签右键菜单",
+    "description": "展示指定菜单或关闭菜单，tab 可指定打开的文档路径。",
+    "inputSchema": {
+      "type": "object", "additionalProperties": false, "required": ["windowId","menu"],
+      "properties": {
+        "windowId": {"type":"integer","minimum":1},
+        "menu": {"type":"string","enum":["file","view","window","tab","close"]},
+        "path": {"type":"string","minLength":1,"maxLength":2048}
+      }
+    }
+  },
+  {
+    "name": "view.state", "risk": "read",
+    "entry": "标题栏、标签栏与阅读状态",
+    "description": "获取指定窗口的当前文档、标签、显示模式、阅读进度、面板与导航版本。",
+    "inputSchema": {
+      "type": "object", "additionalProperties": false,
+      "required": ["windowId"],
+      "properties": {
+        "windowId": {"type":"integer","minimum":1}
+      }
+    }
+  },
+  {
+    "name": "view.open", "risk": "write",
+    "entry": "文件树、文档标签、地址栏、Ctrl+1…9",
+    "description": "打开项目内的 Markdown 相对路径或工作台文档链接，可同时定位标题。不会导航到外部网站。",
+    "inputSchema": {
+      "type": "object", "additionalProperties": false,
+      "required": ["windowId","path"],
+      "properties": {
+        "windowId": {"type":"integer","minimum":1},
+        "path": {"type":"string","minLength":1,"maxLength":2048},
+        "headingId": {"type":"string","maxLength":1024},
+        "expectedPath": {"type":"string","minLength":1,"maxLength":2048,"description":"若指定，仅在该文档仍为当前文档时执行。"},
+        "force": {"type":"boolean"}
+      }
+    }
+  },
+  {
+    "name": "view.refresh", "risk": "write",
+    "entry": "刷新当前文档",
+    "description": "刷新当前文档，无打开文档时刷新目录。",
+    "inputSchema": {
+      "type": "object", "additionalProperties": false,
+      "required": ["windowId"],
+      "properties": {
+        "windowId": {"type":"integer","minimum":1},
+        "expectedPath": {"type":"string","minLength":1,"maxLength":2048,"description":"若指定，仅在该文档仍为当前文档时执行。"}
+      }
+    }
+  },
+  {
+    "name": "view.mode", "risk": "write",
+    "entry": "预览、原文本",
+    "description": "切换文档的预览或原文模式，保留相对阅读进度。",
+    "inputSchema": {
+      "type": "object", "additionalProperties": false,
+      "required": ["windowId","mode"],
+      "properties": {
+        "windowId": {"type":"integer","minimum":1},
+        "mode": {"type":"string","enum":["preview","raw"]},
+        "expectedPath": {"type":"string","minLength":1,"maxLength":2048,"description":"若指定，仅在该文档仍为当前文档时执行。"}
+      }
+    }
+  },
+  {
+    "name": "view.position", "risk": "write",
+    "entry": "滚动与返回顶部",
+    "description": "将阅读位置设为 0 到 1 的进度，0 为顶部。",
+    "inputSchema": {
+      "type": "object", "additionalProperties": false,
+      "required": ["windowId","progress"],
+      "properties": {
+        "windowId": {"type":"integer","minimum":1},
+        "progress": {"type":"number","minimum":0,"maximum":1},
+        "expectedPath": {"type":"string","minLength":1,"maxLength":2048,"description":"若指定，仅在该文档仍为当前文档时执行。"}
+      }
+    }
+  },
+  {
+    "name": "view.outline", "risk": "read",
+    "entry": "大纲与标题查找",
+    "description": "获取当前文档标题、折叠状态和可调用的接口段落，支持关键词过滤。",
+    "inputSchema": {
+      "type": "object", "additionalProperties": false,
+      "required": ["windowId"],
+      "properties": {
+        "windowId": {"type":"integer","minimum":1},
+        "query": {"type":"string","maxLength":1024},
+        "expectedPath": {"type":"string","minLength":1,"maxLength":2048,"description":"若指定，仅在该文档仍为当前文档时执行。"}
+      }
+    }
+  },
+  {
+    "name": "view.heading", "risk": "write",
+    "entry": "大纲跳转、面包屑与标题定位",
+    "description": "使用 view.outline 返回的标题 ID 定位并展开上级章节。",
+    "inputSchema": {
+      "type": "object", "additionalProperties": false,
+      "required": ["windowId","headingId"],
+      "properties": {
+        "windowId": {"type":"integer","minimum":1},
+        "headingId": {"type":"string","minLength":1,"maxLength":2048},
+        "expectedPath": {"type":"string","minLength":1,"maxLength":2048,"description":"若指定，仅在该文档仍为当前文档时执行。"}
+      }
+    }
+  },
+  {
+    "name": "view.fold", "risk": "write",
+    "entry": "大纲展开、章节折叠",
+    "description": "指定标题在大纲或正文中的折叠状态。",
+    "inputSchema": {
+      "type": "object", "additionalProperties": false,
+      "required": ["windowId","headingId","target","collapsed"],
+      "properties": {
+        "windowId": {"type":"integer","minimum":1},
+        "headingId": {"type":"string","minLength":1,"maxLength":2048},
+        "target": {"type":"string","enum":["outline","document"]},
+        "collapsed": {"type":"boolean"},
+        "expectedPath": {"type":"string","minLength":1,"maxLength":2048,"description":"若指定，仅在该文档仍为当前文档时执行。"}
+      }
+    }
+  },
+  {
+    "name": "view.layout", "risk": "write",
+    "entry": "视图菜单、面板与沉浸阅读",
+    "description": "设置窗口侧栏、大纲、API 面板或沉浸阅读。单独传 immersive 可恢复先前布局。",
+    "inputSchema": {
+      "type": "object", "additionalProperties": false,
+      "required": ["windowId"],
+      "properties": {
+        "windowId": {"type":"integer","minimum":1},
+        "sidebar": {"type":"boolean"},
+        "outline": {"type":"boolean"},
+        "api": {"type":"boolean"},
+        "immersive": {"type":"boolean"}
+      }
+    }
+  },
+  {
+    "name": "view.tabs.close", "risk": "write",
+    "entry": "标签菜单、Ctrl+W",
+    "description": "关闭指定标签、其余标签或全部标签。one 和 others 需要 path。",
+    "inputSchema": {
+      "type": "object", "additionalProperties": false,
+      "required": ["windowId","strategy"],
+      "properties": {
+        "windowId": {"type":"integer","minimum":1},
+        "strategy": {"type":"string","enum":["one","others","all"]},
+        "path": {"type":"string","minLength":1,"maxLength":2048},
+        "expectedPath": {"type":"string","minLength":1,"maxLength":2048,"description":"若指定，仅在该文档仍为当前文档时执行。"}
+      }
+    }
+  },
+  {
+    "name": "view.tree.search", "risk": "write",
+    "entry": "按文件名、路径筛选",
+    "description": "筛选目录及匹配文件，空 query 清除过滤。",
+    "inputSchema": {
+      "type": "object", "additionalProperties": false,
+      "required": ["windowId","query"],
+      "properties": {
+        "windowId": {"type":"integer","minimum":1},
+        "query": {"type":"string","maxLength":1024}
+      }
+    }
+  },
+  {
+    "name": "view.tree.folder", "risk": "write",
+    "entry": "文件树展开、收起",
+    "description": "展开或收起指定项目相对目录。",
+    "inputSchema": {
+      "type": "object", "additionalProperties": false,
+      "required": ["windowId","path","expanded"],
+      "properties": {
+        "windowId": {"type":"integer","minimum":1},
+        "path": {"type":"string","minLength":1,"maxLength":2048},
+        "expanded": {"type":"boolean"}
+      }
+    }
+  },
+  {
+    "name": "view.tree.reveal", "risk": "write",
+    "entry": "定位当前文件",
+    "description": "清除文件筛选，在目录中定位当前文件。",
+    "inputSchema": {
+      "type": "object", "additionalProperties": false,
+      "required": ["windowId"],
+      "properties": {
+        "windowId": {"type":"integer","minimum":1},
+        "expectedPath": {"type":"string","minLength":1,"maxLength":2048,"description":"若指定，仅在该文档仍为当前文档时执行。"}
+      }
+    }
+  },
+  {
+    "name": "view.find", "risk": "write",
+    "entry": "Ctrl+F、本页搜索、上一个、下一个",
+    "description": "在预览中搜索和定位，支持大小写及全字匹配。search 需要 query。",
+    "inputSchema": {
+      "type": "object", "additionalProperties": false,
+      "required": ["windowId","action"],
+      "properties": {
+        "windowId": {"type":"integer","minimum":1},
+        "action": {"type":"string","enum":["search","next","previous","close"]},
+        "query": {"type":"string","maxLength":1024},
+        "caseSensitive": {"type":"boolean"},
+        "wholeWord": {"type":"boolean"},
+        "expectedPath": {"type":"string","minLength":1,"maxLength":2048,"description":"若指定，仅在该文档仍为当前文档时执行。"}
+      }
+    }
+  },
+  {
+    "name": "view.search", "risk": "write",
+    "entry": "双击 Shift 与全局搜索",
+    "description": "检索整个工作区，返回匹配路径、行号及截断状态。展开/收起需要 path，关闭同时取消未完成的搜索。",
+    "inputSchema": {
+      "type": "object", "additionalProperties": false,
+      "required": ["windowId","action"],
+      "properties": {
+        "windowId": {"type":"integer","minimum":1},
+        "action": {"type":"string","enum":["search","expand","collapse","close"]},
+        "query": {"type":"string","maxLength":1024},
+        "path": {"type":"string","minLength":1,"maxLength":2048}
+      }
+    }
+  },
+  {
+    "name": "view.copy", "risk": "sensitive",
+    "entry": "复制文件名、链接、代码、局域网分享",
+    "description": "复制到系统剪贴板。code 需要从 0 开始的 codeIndex，name/localUrl 可指定 path。",
+    "inputSchema": {
+      "type": "object", "additionalProperties": false,
+      "required": ["windowId","kind"],
+      "properties": {
+        "windowId": {"type":"integer","minimum":1},
+        "kind": {"type":"string","enum":["name","localUrl","documentUrl","lan","code"]},
+        "path": {"type":"string","minLength":1,"maxLength":2048},
+        "codeIndex": {"type":"integer","minimum":0},
+        "expectedPath": {"type":"string","minLength":1,"maxLength":2048,"description":"若指定，仅在该文档仍为当前文档时执行。"}
+      }
+    }
+  },
+  {
+    "name": "view.download", "risk": "sensitive",
+    "entry": "下载原文",
+    "description": "将当前文档交给浏览器下载管理器。返回启动状态，不代表文件已保存。",
+    "inputSchema": {
+      "type": "object", "additionalProperties": false,
+      "required": ["windowId"],
+      "properties": {
+        "windowId": {"type":"integer","minimum":1},
+        "expectedPath": {"type":"string","minLength":1,"maxLength":2048,"description":"若指定，仅在该文档仍为当前文档时执行。"}
+      }
+    }
+  },
+  {
+    "name": "view.history.clear", "risk": "sensitive",
+    "entry": "隐私与数据 › 清除历史",
+    "description": "清除本窗口的阅读记录、访问历史和地址记录，保留打开的标签。",
+    "inputSchema": {
+      "type": "object", "additionalProperties": false,
+      "required": ["windowId"],
+      "properties": {
+        "windowId": {"type":"integer","minimum":1}
+      }
+    }
+  },
+  {
+    "name": "view.api.state", "risk": "sensitive",
+    "entry": "接口调试面板、状态与版本",
+    "description": "获取请求标签、活动标签、请求修订号和运行状态。省略请求体、参数值及响应正文。",
+    "inputSchema": {
+      "type": "object", "additionalProperties": false,
+      "required": ["windowId"],
+      "properties": {
+        "windowId": {"type":"integer","minimum":1}
+      }
+    }
+  },
+  {
+    "name": "view.api.configure", "risk": "sensitive",
+    "entry": "服务地址与端口",
+    "description": "修改调试目标主机名和端口。不得包含协议、路径、凭据或查询。",
+    "inputSchema": {
+      "type": "object", "additionalProperties": false,
+      "required": ["windowId","revision","host","port"],
+      "properties": {
+        "windowId": {"type":"integer","minimum":1},
+        "revision": {"type":"string","minLength":1,"maxLength":150,"description":"使用最近一次 view.api.state 的 revision，若已变化则重新检查。"},
+        "host": {"type":"string","minLength":1,"maxLength":253},
+        "port": {"type":"integer","minimum":1,"maximum":65535}
+      }
+    }
+  },
+  {
+    "name": "view.api.tab", "risk": "sensitive",
+    "entry": "请求标签新增、切换与关闭",
+    "description": "新建、选中或关闭接口请求标签。选中和关闭需要 tabId。",
+    "inputSchema": {
+      "type": "object", "additionalProperties": false,
+      "required": ["windowId","revision","action"],
+      "properties": {
+        "windowId": {"type":"integer","minimum":1},
+        "revision": {"type":"string","minLength":1,"maxLength":150,"description":"使用最近一次 view.api.state 的 revision，若已变化则重新检查。"},
+        "action": {"type":"string","enum":["create","select","close"]},
+        "tabId": {"type":"string","minLength":1,"maxLength":150}
+      }
+    }
+  },
+  {
+    "name": "view.api.edit", "risk": "sensitive",
+    "entry": "HTTP 方法、URL、路径参数、查询参数及请求体",
+    "description": "修改活动请求。pathTemplate 是相对路径。参数数组整体替换，空数组用于清除。",
+    "inputSchema": {
+      "type": "object", "additionalProperties": false,
+      "required": ["windowId","revision"],
+      "properties": {
+        "windowId": {"type":"integer","minimum":1},
+        "revision": {"type":"string","minLength":1,"maxLength":150,"description":"使用最近一次 view.api.state 的 revision，若已变化则重新检查。"},
+        "method": {"type":"string","enum":["GET","POST"]},
+        "pathTemplate": {"type":"string","minLength":1,"maxLength":2048},
+        "pathParams": {"type":"array","maxItems":200,"items":{"type":"object","properties":{"key":{"type":"string","maxLength":1024},"value":{"type":"string","maxLength":16384}},"required":["key","value"],"additionalProperties":false}},
+        "queryParams": {"type":"array","maxItems":200,"items":{"type":"object","properties":{"key":{"type":"string","maxLength":1024},"value":{"type":"string","maxLength":16384}},"required":["key","value"],"additionalProperties":false}},
+        "body": {"type":"string","maxLength":262144}
+      }
+    }
+  },
+  {
+    "name": "view.api.import", "risk": "sensitive",
+    "entry": "从请求参数或请求体调用",
+    "description": "将指定章节的接口定义载入当前请求标签，不发送网络请求。",
+    "inputSchema": {
+      "type": "object", "additionalProperties": false,
+      "required": ["windowId","revision","headingId"],
+      "properties": {
+        "windowId": {"type":"integer","minimum":1},
+        "revision": {"type":"string","minLength":1,"maxLength":150,"description":"使用最近一次 view.api.state 的 revision，若已变化则重新检查。"},
+        "headingId": {"type":"string","minLength":1,"maxLength":2048}
+      }
+    }
+  },
+  {
+    "name": "view.api.clear", "risk": "sensitive",
+    "entry": "清空请求",
+    "description": "清空活动请求参数、正文和响应。",
+    "inputSchema": {
+      "type": "object", "additionalProperties": false,
+      "required": ["windowId","revision"],
+      "properties": {
+        "windowId": {"type":"integer","minimum":1},
+        "revision": {"type":"string","minLength":1,"maxLength":150,"description":"使用最近一次 view.api.state 的 revision，若已变化则重新检查。"}
+      }
+    }
+  },
+  {
+    "name": "view.api.send", "risk": "sensitive",
+    "entry": "发送请求",
+    "description": "发送已授权的活动请求，requestId 必须唯一。超时、取消或结果未知时不要自动重试。",
+    "inputSchema": {
+      "type": "object", "additionalProperties": false,
+      "required": ["windowId","revision","requestId"],
+      "properties": {
+        "windowId": {"type":"integer","minimum":1},
+        "revision": {"type":"string","minLength":1,"maxLength":150,"description":"使用最近一次 view.api.state 的 revision，若已变化则重新检查。"},
+        "requestId": {"type":"string","minLength":1,"maxLength":150}
+      }
+    }
+  },
+  {
+    "name": "view.api.cancel", "risk": "sensitive",
+    "entry": "取消请求",
+    "description": "取消指定 requestId 的等待。对端是否执行可能未知。",
+    "inputSchema": {
+      "type": "object", "additionalProperties": false,
+      "required": ["windowId","requestId"],
+      "properties": {
+        "windowId": {"type":"integer","minimum":1},
+        "requestId": {"type":"string","minLength":1,"maxLength":150}
+      }
+    }
+  },
+  {
+    "name": "view.api.section", "risk": "write",
+    "entry": "请求参数、请求体、响应面板折叠",
+    "description": "设置接口面板指定区块的折叠状态。",
+    "inputSchema": {
+      "type": "object", "additionalProperties": false,
+      "required": ["windowId","section","collapsed"],
+      "properties": {
+        "windowId": {"type":"integer","minimum":1},
+        "section": {"type":"string","enum":["request-params","request-body","response-body"]},
+        "collapsed": {"type":"boolean"}
+      }
+    }
+  },
+  {
+    "name": "view.api.result", "risk": "sensitive",
+    "entry": "读取已返回的响应正文",
+    "description": "经本机用户确认，读取当前标签最近一次已记录响应。按请求编号与版本校验，敏感字段脱敏，最多返回 64 Ki 个字符。",
+    "inputSchema": {
+      "type": "object", "additionalProperties": false,
+      "required": ["windowId","revision","requestId"],
+      "properties": {
+        "windowId": {"type":"integer","minimum":1},
+        "revision": {"type":"string","minLength":1,"maxLength":150},
+        "requestId": {"type":"string","minLength":1,"maxLength":150}
+      }
+    }
+  },
+  {
+    "name": "view.api.response", "risk": "sensitive",
+    "entry": "响应原文、JSON 预览与节点折叠",
+    "description": "切换响应视图；可使用 JSON Pointer 选择折叠节点，空指针指向根。仅返回状态，不披露内容。",
+    "inputSchema": {
+      "type": "object", "additionalProperties": false,
+      "required": ["windowId","revision","mode"],
+      "properties": {
+        "windowId": {"type":"integer","minimum":1},
+        "revision": {"type":"string","minLength":1,"maxLength":150,"description":"使用最近一次 view.api.state 的 revision，若已变化则重新检查。"},
+        "mode": {"type":"string","enum":["preview","raw"]},
+        "pointer": {"type":"string","maxLength":1024},
+        "collapsed": {"type":"boolean"}
+      }
+    }
+  }
+]

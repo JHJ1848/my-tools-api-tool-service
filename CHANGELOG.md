@@ -10,6 +10,21 @@
 ### 计划
 - 应用内自动更新（electron-updater，基于 latest.yml）
 
+## [1.2.0] - 2026-12-29
+
+### 新增
+- 桌面工作台支持通过本机 MCP 连接编程 Agent。在「设置 → AI 与 Agent」中为当前工作区创建只读或读写授权，随时可以撤销。详见 [MCP 接入指南](https://github.com/JHJ1848/my-tools-api-tool-service/blob/v1.2.0/docs/MCP_CLIENT.md)。
+- 文档、检索、窗口、标签、接口调试和设置等 80 项操作提供原生接口。Agent 可以发起 79 项，其中 32 项每次需用户确认，最终批准权保留在桌面端。[查看操作与权限表](https://github.com/JHJ1848/my-tools-api-tool-service/blob/v1.2.0/docs/evidence/operations.md)。
+- 重做黑白明暗主题、半透明面板和圆角菜单。设置中心提供 9 个分类、34 项配置，支持搜索、按类恢复、导入导出和快捷键冲突提示。
+
+### 改进
+- 同一文档的写入按顺序执行，保存时检查版本。并发修改会返回冲突，重复请求可复用执行结果。接口调试的迟到响应不会覆盖新草稿。
+- 长文解析移至后台，全文检索支持查看进度和取消。端口被占用时自动使用候补端口，切换端口后保留桌面阅读进度。
+
+### 升级须知
+- 局域网共享需主动开启，访客仅可阅读和下载，切换工作区会暂停共享。旧版无凭据写入脚本需迁移到已授权的接口，并在保存时提交所读取的文档版本。
+- Windows x64 用户可选择 Setup 安装版、MSI、单文件便携版或 ZIP 解压版。沿用 MDPreviewTool 应用标识，MSI 默认目录为系统盘的 `Apps\MDPreviewTool`。
+
 ## [1.1.2] - 2026-11-24
 
 ### 变更
@@ -55,7 +70,8 @@
   局域网用户浏览器访问 `http://<IP>:9527/md-view` 直接预览
 - 关闭拦截：最小化到系统托盘保持共享，或彻底退出，支持记住选择
 
-[未发布]: https://github.com/JHJ1848/my-tools-api-tool-service/compare/v1.1.2...HEAD
+[未发布]: https://github.com/JHJ1848/my-tools-api-tool-service/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/JHJ1848/my-tools-api-tool-service/compare/v1.1.2...v1.2.0
 [1.1.2]: https://github.com/JHJ1848/my-tools-api-tool-service/compare/v1.1.1...v1.1.2
 [1.1.1]: https://github.com/JHJ1848/my-tools-api-tool-service/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/JHJ1848/my-tools-api-tool-service/compare/v1.0.0...v1.1.0

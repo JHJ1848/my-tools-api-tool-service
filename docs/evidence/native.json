@@ -1,0 +1,2905 @@
+{
+  "summary": {
+    "packaged": true,
+    "count": 80,
+    "mcp": 79,
+    "confirmed": 32,
+    "stats": {
+      "read": 24,
+      "write": 23,
+      "sensitive": 32,
+      "owner": 1
+    },
+    "uiBindings": 36,
+    "settings": 34
+  },
+  "entryPoints": {
+    "menuFile": "view.menu",
+    "menuView": "view.menu",
+    "menuWindow": "view.menu",
+    "handleNewWindow": "window.new",
+    "handleRestartApp": "app.restart",
+    "showNetwork": "settings.view",
+    "openWorkspaceDirPicker": "workspace.pick",
+    "showPreferences": "settings.view",
+    "handleWindowClose": "window.close",
+    "toggleSidebarView": "view.layout",
+    "toggleTocView": "view.layout",
+    "toggleRequestPanel": "view.layout",
+    "showPreview": "view.mode",
+    "showRaw": "view.mode",
+    "handleZoomIn": "window.zoom",
+    "handleZoomOut": "window.zoom",
+    "handleZoomReset": "window.zoom",
+    "refreshCurrentDocument": "view.refresh",
+    "handleWindowMinimize": "window.minimize",
+    "handleWindowMaximize": "window.maximize",
+    "closeTab": "view.tabs.close",
+    "closeOtherTabs": "view.tabs.close",
+    "closeAllTabs": "view.tabs.close",
+    "copyDesktopUrl": "view.copy",
+    "handleDesktopUrlGo": "view.open",
+    "openGlobalSearch": "view.search",
+    "openLocalSearch": "view.find",
+    "downloadFile": "view.download",
+    "setImmersiveReading": "view.layout",
+    "scrollToTop": "view.position",
+    "sendRequest": "view.api.send",
+    "clearRequest": "view.api.clear",
+    "handleLanServerToggle": "server.share",
+    "copyLanShareUrl": "view.copy",
+    "hideCloseModal": "window.performClose",
+    "confirmCloseAction": "window.performClose"
+  },
+  "notes": [
+    "Hidden test window. OS picker cancelled, download intercepted, clipboard isolated, shell and relaunch callbacks captured."
+  ],
+  "operations": [
+    {
+      "name": "events.read",
+      "description": "读取游标后的工作区事件，若 truncated 则重新读取状态",
+      "entry": "状态同步",
+      "risk": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "after": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false,
+        "required": []
+      },
+      "output": "events, cursor, truncated",
+      "via": "MCP",
+      "scope": "客户端游标"
+    },
+    {
+      "name": "approval.status",
+      "description": "查询本人操作的授权及执行结果",
+      "entry": "授权结果",
+      "risk": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id"
+        ]
+      },
+      "output": "status, result 或 error",
+      "via": "MCP",
+      "scope": "申请 ID、单次决定"
+    },
+    {
+      "name": "approval.list",
+      "description": "查看本人的待决申请，桌面用户可查看所有申请",
+      "entry": "本机授权面板",
+      "risk": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false,
+        "required": []
+      },
+      "output": "待决请求数组",
+      "via": "MCP",
+      "scope": "申请 ID、单次决定"
+    },
+    {
+      "name": "approval.decide",
+      "description": "由本机用户确认或拒绝申请",
+      "entry": "允许一次 / 拒绝",
+      "risk": "owner",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "approve": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "approve"
+        ]
+      },
+      "output": "status, error?, issued?（仅桌面）",
+      "via": "IPC",
+      "scope": "申请 ID、单次决定"
+    },
+    {
+      "name": "reading.get",
+      "description": "读取当前项目和窗口的阅读记录与布局",
+      "entry": "恢复阅读记录",
+      "risk": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "windowId": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "windowId"
+        ]
+      },
+      "output": "workspace, positions, layout",
+      "via": "MCP",
+      "scope": "项目与窗口"
+    },
+    {
+      "name": "reading.remember",
+      "description": "记录当前窗口的文档滚动位置或侧栏布局",
+      "entry": "记住阅读进度与面板",
+      "risk": "write",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "windowId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "top": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100000000
+          },
+          "layout": {
+            "type": "object",
+            "properties": {
+              "sidebar-container": {
+                "type": "boolean"
+              },
+              "toc-container": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false,
+            "required": []
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "windowId",
+          "workspace"
+        ]
+      },
+      "output": "saved",
+      "via": "MCP",
+      "scope": "项目与窗口"
+    },
+    {
+      "name": "reading.clear",
+      "description": "清除本项目指定窗口的阅读位置，保留布局",
+      "entry": "清除阅读记录",
+      "risk": "sensitive",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "windowId": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "windowId"
+        ]
+      },
+      "output": "cleared",
+      "via": "MCP",
+      "scope": "项目与窗口"
+    },
+    {
+      "name": "task.search",
+      "description": "异步启动可取消的全文搜索",
+      "entry": "后台搜索",
+      "risk": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "scope": {
+            "type": "string",
+            "maxLength": 4096
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2000
+          },
+          "caseSensitive": {
+            "type": "boolean"
+          },
+          "regex": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "query"
+        ]
+      },
+      "output": "id, status",
+      "via": "MCP",
+      "scope": "任务 ID 与调用方"
+    },
+    {
+      "name": "task.status",
+      "description": "查询任务状态和最终结果",
+      "entry": "任务进度与结果",
+      "risk": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id"
+        ]
+      },
+      "output": "status, progress, result 或 error",
+      "via": "MCP",
+      "scope": "任务 ID 与调用方"
+    },
+    {
+      "name": "task.cancel",
+      "description": "取消本人尚未完成的搜索任务",
+      "entry": "取消搜索",
+      "risk": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id"
+        ]
+      },
+      "output": "id, status",
+      "via": "MCP",
+      "scope": "任务 ID 与调用方"
+    },
+    {
+      "name": "settings.get",
+      "description": "读取当前配置、字段、版本和作用域",
+      "entry": "设置中心",
+      "risk": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false,
+        "required": []
+      },
+      "output": "values, revision, schema, legacy",
+      "via": "MCP",
+      "scope": "全局设置版本"
+    },
+    {
+      "name": "settings.update",
+      "description": "按当前 revision 修改全局配置，冲突时返回最新版本",
+      "entry": "修改设置 / 快捷键 / 外观",
+      "risk": "write",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "changes": {
+            "type": "object",
+            "minProperties": 1,
+            "additionalProperties": false,
+            "properties": {
+              "restoreWorkspace": {
+                "type": "boolean",
+                "description": "启动时恢复上次工作区"
+              },
+              "startOnLogin": {
+                "type": "boolean",
+                "description": "登录 Windows 时启动"
+              },
+              "trayEnabled": {
+                "type": "boolean",
+                "description": "显示系统托盘图标"
+              },
+              "closePreference": {
+                "type": "string",
+                "description": "关闭最后一个窗口时",
+                "enum": [
+                  "ask",
+                  "minimize-to-tray",
+                  "exit"
+                ]
+              },
+              "theme": {
+                "type": "string",
+                "description": "外观模式",
+                "enum": [
+                  "system",
+                  "light",
+                  "dark"
+                ]
+              },
+              "transparency": {
+                "type": "boolean",
+                "description": "磨砂玻璃效果"
+              },
+              "motion": {
+                "type": "boolean",
+                "description": "界面动效"
+              },
+              "uiScale": {
+                "type": "integer",
+                "description": "界面缩放",
+                "enum": [
+                  80,
+                  90,
+                  100,
+                  110,
+                  125,
+                  150
+                ]
+              },
+              "rememberPanels": {
+                "type": "boolean",
+                "description": "记住面板布局"
+              },
+              "fontFamily": {
+                "type": "string",
+                "description": "正文字体",
+                "enum": [
+                  "system",
+                  "yahei",
+                  "pingfang",
+                  "lxgw",
+                  "segoe",
+                  "inter"
+                ]
+              },
+              "codeFont": {
+                "type": "string",
+                "description": "代码字体",
+                "enum": [
+                  "Consolas",
+                  "JetBrains Mono",
+                  "Fira Code",
+                  "Monaco",
+                  "Courier New"
+                ]
+              },
+              "fontSize": {
+                "type": "integer",
+                "description": "正文字号",
+                "minimum": 12,
+                "maximum": 32
+              },
+              "lineHeight": {
+                "type": "number",
+                "description": "正文行高",
+                "minimum": 1.3,
+                "maximum": 2.4
+              },
+              "readingWidth": {
+                "type": "integer",
+                "description": "正文最大宽度",
+                "minimum": 540,
+                "maximum": 1600
+              },
+              "wrapCode": {
+                "type": "boolean",
+                "description": "代码自动换行"
+              },
+              "rememberPosition": {
+                "type": "boolean",
+                "description": "恢复上次阅读位置"
+              },
+              "defaultWorkspace": {
+                "type": "string",
+                "description": "默认工作目录"
+              },
+              "ignorePatterns": {
+                "type": "string",
+                "description": "忽略目录"
+              },
+              "agentEnabled": {
+                "type": "boolean",
+                "description": "允许已授权的 Agent 连接"
+              },
+              "lanServerEnabled": {
+                "type": "boolean",
+                "description": "局域网共享"
+              },
+              "preferredPort": {
+                "type": "integer",
+                "description": "首选服务端口",
+                "minimum": 1,
+                "maximum": 65535
+              },
+              "shareHost": {
+                "type": "string",
+                "description": "文档链接主机"
+              },
+              "sharePort": {
+                "type": "integer",
+                "description": "文档链接端口",
+                "minimum": 0,
+                "maximum": 65535
+              },
+              "notifyTasks": {
+                "type": "boolean",
+                "description": "任务完成提醒"
+              },
+              "notifyAgent": {
+                "type": "boolean",
+                "description": "Agent 连接与撤销提醒"
+              },
+              "shortcutSettings": {
+                "type": "string",
+                "description": "打开设置"
+              },
+              "shortcutSidebar": {
+                "type": "string",
+                "description": "切换文件侧栏"
+              },
+              "shortcutOutline": {
+                "type": "string",
+                "description": "切换大纲"
+              },
+              "shortcutSearch": {
+                "type": "string",
+                "description": "页内查找"
+              },
+              "shortcutCloseTab": {
+                "type": "string",
+                "description": "关闭当前标签"
+              },
+              "shortcutWorkspace": {
+                "type": "string",
+                "description": "切换工作区"
+              },
+              "shortcutNewWindow": {
+                "type": "string",
+                "description": "新建窗口"
+              },
+              "shortcutRestart": {
+                "type": "string",
+                "description": "重启应用"
+              },
+              "shortcutMinimize": {
+                "type": "string",
+                "description": "最小化窗口"
+              }
+            }
+          },
+          "revision": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "changes",
+          "revision"
+        ]
+      },
+      "output": "values, revision, restart",
+      "via": "MCP",
+      "scope": "全局设置版本"
+    },
+    {
+      "name": "settings.request",
+      "description": "申请修改受保护的全局设置，须由本机用户批准。停用连接后当前令牌不能再查询状态。",
+      "entry": "敏感设置确认",
+      "risk": "sensitive",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "changes": {
+            "type": "object",
+            "minProperties": 1,
+            "additionalProperties": false,
+            "properties": {
+              "restoreWorkspace": {
+                "type": "boolean",
+                "description": "启动时恢复上次工作区"
+              },
+              "startOnLogin": {
+                "type": "boolean",
+                "description": "登录 Windows 时启动"
+              },
+              "trayEnabled": {
+                "type": "boolean",
+                "description": "显示系统托盘图标"
+              },
+              "closePreference": {
+                "type": "string",
+                "description": "关闭最后一个窗口时",
+                "enum": [
+                  "ask",
+                  "minimize-to-tray",
+                  "exit"
+                ]
+              },
+              "theme": {
+                "type": "string",
+                "description": "外观模式",
+                "enum": [
+                  "system",
+                  "light",
+                  "dark"
+                ]
+              },
+              "transparency": {
+                "type": "boolean",
+                "description": "磨砂玻璃效果"
+              },
+              "motion": {
+                "type": "boolean",
+                "description": "界面动效"
+              },
+              "uiScale": {
+                "type": "integer",
+                "description": "界面缩放",
+                "enum": [
+                  80,
+                  90,
+                  100,
+                  110,
+                  125,
+                  150
+                ]
+              },
+              "rememberPanels": {
+                "type": "boolean",
+                "description": "记住面板布局"
+              },
+              "fontFamily": {
+                "type": "string",
+                "description": "正文字体",
+                "enum": [
+                  "system",
+                  "yahei",
+                  "pingfang",
+                  "lxgw",
+                  "segoe",
+                  "inter"
+                ]
+              },
+              "codeFont": {
+                "type": "string",
+                "description": "代码字体",
+                "enum": [
+                  "Consolas",
+                  "JetBrains Mono",
+                  "Fira Code",
+                  "Monaco",
+                  "Courier New"
+                ]
+              },
+              "fontSize": {
+                "type": "integer",
+                "description": "正文字号",
+                "minimum": 12,
+                "maximum": 32
+              },
+              "lineHeight": {
+                "type": "number",
+                "description": "正文行高",
+                "minimum": 1.3,
+                "maximum": 2.4
+              },
+              "readingWidth": {
+                "type": "integer",
+                "description": "正文最大宽度",
+                "minimum": 540,
+                "maximum": 1600
+              },
+              "wrapCode": {
+                "type": "boolean",
+                "description": "代码自动换行"
+              },
+              "rememberPosition": {
+                "type": "boolean",
+                "description": "恢复上次阅读位置"
+              },
+              "defaultWorkspace": {
+                "type": "string",
+                "description": "默认工作目录"
+              },
+              "ignorePatterns": {
+                "type": "string",
+                "description": "忽略目录"
+              },
+              "agentEnabled": {
+                "type": "boolean",
+                "description": "允许已授权的 Agent 连接"
+              },
+              "lanServerEnabled": {
+                "type": "boolean",
+                "description": "局域网共享"
+              },
+              "preferredPort": {
+                "type": "integer",
+                "description": "首选服务端口",
+                "minimum": 1,
+                "maximum": 65535
+              },
+              "shareHost": {
+                "type": "string",
+                "description": "文档链接主机"
+              },
+              "sharePort": {
+                "type": "integer",
+                "description": "文档链接端口",
+                "minimum": 0,
+                "maximum": 65535
+              },
+              "notifyTasks": {
+                "type": "boolean",
+                "description": "任务完成提醒"
+              },
+              "notifyAgent": {
+                "type": "boolean",
+                "description": "Agent 连接与撤销提醒"
+              },
+              "shortcutSettings": {
+                "type": "string",
+                "description": "打开设置"
+              },
+              "shortcutSidebar": {
+                "type": "string",
+                "description": "切换文件侧栏"
+              },
+              "shortcutOutline": {
+                "type": "string",
+                "description": "切换大纲"
+              },
+              "shortcutSearch": {
+                "type": "string",
+                "description": "页内查找"
+              },
+              "shortcutCloseTab": {
+                "type": "string",
+                "description": "关闭当前标签"
+              },
+              "shortcutWorkspace": {
+                "type": "string",
+                "description": "切换工作区"
+              },
+              "shortcutNewWindow": {
+                "type": "string",
+                "description": "新建窗口"
+              },
+              "shortcutRestart": {
+                "type": "string",
+                "description": "重启应用"
+              },
+              "shortcutMinimize": {
+                "type": "string",
+                "description": "最小化窗口"
+              }
+            }
+          },
+          "revision": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "changes",
+          "revision"
+        ]
+      },
+      "output": "revision, restart",
+      "via": "MCP",
+      "scope": "全局设置版本"
+    },
+    {
+      "name": "settings.reset",
+      "description": "按字段恢复默认值",
+      "entry": "单项、分组及全部重置",
+      "risk": "write",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "keys": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "enum": [
+                "restoreWorkspace",
+                "startOnLogin",
+                "trayEnabled",
+                "closePreference",
+                "theme",
+                "transparency",
+                "motion",
+                "uiScale",
+                "rememberPanels",
+                "fontFamily",
+                "codeFont",
+                "fontSize",
+                "lineHeight",
+                "readingWidth",
+                "wrapCode",
+                "rememberPosition",
+                "defaultWorkspace",
+                "ignorePatterns",
+                "agentEnabled",
+                "lanServerEnabled",
+                "preferredPort",
+                "shareHost",
+                "sharePort",
+                "notifyTasks",
+                "notifyAgent",
+                "shortcutSettings",
+                "shortcutSidebar",
+                "shortcutOutline",
+                "shortcutSearch",
+                "shortcutCloseTab",
+                "shortcutWorkspace",
+                "shortcutNewWindow",
+                "shortcutRestart",
+                "shortcutMinimize"
+              ]
+            }
+          },
+          "revision": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "keys",
+          "revision"
+        ]
+      },
+      "output": "values, revision, restart",
+      "via": "MCP",
+      "scope": "全局设置版本"
+    },
+    {
+      "name": "settings.export",
+      "description": "导出不含授权、路径和敏感设置的配置",
+      "entry": "导出设置",
+      "risk": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false,
+        "required": []
+      },
+      "output": "values（排除敏感字段）",
+      "via": "MCP",
+      "scope": "全局设置版本"
+    },
+    {
+      "name": "settings.import",
+      "description": "校验并原子应用可导入的配置",
+      "entry": "导入设置",
+      "risk": "write",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "values": {
+            "type": "object",
+            "minProperties": 1,
+            "additionalProperties": false,
+            "properties": {
+              "restoreWorkspace": {
+                "type": "boolean",
+                "description": "启动时恢复上次工作区"
+              },
+              "startOnLogin": {
+                "type": "boolean",
+                "description": "登录 Windows 时启动"
+              },
+              "trayEnabled": {
+                "type": "boolean",
+                "description": "显示系统托盘图标"
+              },
+              "closePreference": {
+                "type": "string",
+                "description": "关闭最后一个窗口时",
+                "enum": [
+                  "ask",
+                  "minimize-to-tray",
+                  "exit"
+                ]
+              },
+              "theme": {
+                "type": "string",
+                "description": "外观模式",
+                "enum": [
+                  "system",
+                  "light",
+                  "dark"
+                ]
+              },
+              "transparency": {
+                "type": "boolean",
+                "description": "磨砂玻璃效果"
+              },
+              "motion": {
+                "type": "boolean",
+                "description": "界面动效"
+              },
+              "uiScale": {
+                "type": "integer",
+                "description": "界面缩放",
+                "enum": [
+                  80,
+                  90,
+                  100,
+                  110,
+                  125,
+                  150
+                ]
+              },
+              "rememberPanels": {
+                "type": "boolean",
+                "description": "记住面板布局"
+              },
+              "fontFamily": {
+                "type": "string",
+                "description": "正文字体",
+                "enum": [
+                  "system",
+                  "yahei",
+                  "pingfang",
+                  "lxgw",
+                  "segoe",
+                  "inter"
+                ]
+              },
+              "codeFont": {
+                "type": "string",
+                "description": "代码字体",
+                "enum": [
+                  "Consolas",
+                  "JetBrains Mono",
+                  "Fira Code",
+                  "Monaco",
+                  "Courier New"
+                ]
+              },
+              "fontSize": {
+                "type": "integer",
+                "description": "正文字号",
+                "minimum": 12,
+                "maximum": 32
+              },
+              "lineHeight": {
+                "type": "number",
+                "description": "正文行高",
+                "minimum": 1.3,
+                "maximum": 2.4
+              },
+              "readingWidth": {
+                "type": "integer",
+                "description": "正文最大宽度",
+                "minimum": 540,
+                "maximum": 1600
+              },
+              "wrapCode": {
+                "type": "boolean",
+                "description": "代码自动换行"
+              },
+              "rememberPosition": {
+                "type": "boolean",
+                "description": "恢复上次阅读位置"
+              },
+              "defaultWorkspace": {
+                "type": "string",
+                "description": "默认工作目录"
+              },
+              "ignorePatterns": {
+                "type": "string",
+                "description": "忽略目录"
+              },
+              "agentEnabled": {
+                "type": "boolean",
+                "description": "允许已授权的 Agent 连接"
+              },
+              "lanServerEnabled": {
+                "type": "boolean",
+                "description": "局域网共享"
+              },
+              "preferredPort": {
+                "type": "integer",
+                "description": "首选服务端口",
+                "minimum": 1,
+                "maximum": 65535
+              },
+              "shareHost": {
+                "type": "string",
+                "description": "文档链接主机"
+              },
+              "sharePort": {
+                "type": "integer",
+                "description": "文档链接端口",
+                "minimum": 0,
+                "maximum": 65535
+              },
+              "notifyTasks": {
+                "type": "boolean",
+                "description": "任务完成提醒"
+              },
+              "notifyAgent": {
+                "type": "boolean",
+                "description": "Agent 连接与撤销提醒"
+              },
+              "shortcutSettings": {
+                "type": "string",
+                "description": "打开设置"
+              },
+              "shortcutSidebar": {
+                "type": "string",
+                "description": "切换文件侧栏"
+              },
+              "shortcutOutline": {
+                "type": "string",
+                "description": "切换大纲"
+              },
+              "shortcutSearch": {
+                "type": "string",
+                "description": "页内查找"
+              },
+              "shortcutCloseTab": {
+                "type": "string",
+                "description": "关闭当前标签"
+              },
+              "shortcutWorkspace": {
+                "type": "string",
+                "description": "切换工作区"
+              },
+              "shortcutNewWindow": {
+                "type": "string",
+                "description": "新建窗口"
+              },
+              "shortcutRestart": {
+                "type": "string",
+                "description": "重启应用"
+              },
+              "shortcutMinimize": {
+                "type": "string",
+                "description": "最小化窗口"
+              }
+            }
+          },
+          "revision": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "values",
+          "revision"
+        ]
+      },
+      "output": "values, revision, restart",
+      "via": "MCP",
+      "scope": "全局设置版本"
+    },
+    {
+      "name": "cache.clear",
+      "description": "清除本地文档与目录缓存",
+      "entry": "清除缓存",
+      "risk": "write",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false,
+        "required": []
+      },
+      "output": "cleared",
+      "via": "MCP",
+      "scope": "当前实例"
+    },
+    {
+      "name": "workspace.get",
+      "description": "当前客户端已授权工作区及版本",
+      "entry": "工作区信息",
+      "risk": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false,
+        "required": []
+      },
+      "output": "目录、revision、最近记录（仅桌面）",
+      "via": "MCP",
+      "scope": "当前项目版本"
+    },
+    {
+      "name": "workspace.set",
+      "description": "申请切换到指定的绝对目录；切换后须重新授权新项目",
+      "entry": "输入目录 / 最近项目",
+      "risk": "sensitive",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "revision": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "path",
+          "revision"
+        ]
+      },
+      "output": "切换回执或当前配置",
+      "via": "MCP",
+      "scope": "当前项目版本"
+    },
+    {
+      "name": "workspace.pick",
+      "description": "请求本机用户使用目录选择器",
+      "entry": "选择文件夹",
+      "risk": "sensitive",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "revision": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "revision"
+        ]
+      },
+      "output": "切换回执或 cancelled",
+      "via": "MCP",
+      "scope": "当前项目版本"
+    },
+    {
+      "name": "workspace.forget",
+      "description": "清空最近工作区记录，保留工作区文件",
+      "entry": "清除最近记录",
+      "risk": "sensitive",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "revision": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "revision"
+        ]
+      },
+      "output": "当前配置和新版本",
+      "via": "MCP",
+      "scope": "当前项目版本"
+    },
+    {
+      "name": "workspace.reveal",
+      "description": "在系统资源管理器中定位当前工作区或工作区文档",
+      "entry": "在资源管理器显示",
+      "risk": "sensitive",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        },
+        "additionalProperties": false,
+        "required": []
+      },
+      "output": "revealed",
+      "via": "MCP",
+      "scope": "当前项目版本"
+    },
+    {
+      "name": "document.list",
+      "description": "列出工作区 Markdown 文件，路径相对于工作区根",
+      "entry": "文件树 / 目录",
+      "risk": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "scope": {
+            "type": "string",
+            "maxLength": 4096
+          }
+        },
+        "additionalProperties": false,
+        "required": []
+      },
+      "output": "files",
+      "via": "MCP",
+      "scope": "项目与文件快照"
+    },
+    {
+      "name": "workspace.tree",
+      "description": "获取带当前文档标记的工作区树和目录",
+      "entry": "打开文件侧栏",
+      "risk": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "scope": {
+            "type": "string",
+            "maxLength": 4096
+          },
+          "currentPath": {
+            "type": "string",
+            "maxLength": 4096
+          }
+        },
+        "additionalProperties": false,
+        "required": []
+      },
+      "output": "sidebar, files, directories, workspaceConfig",
+      "via": "MCP",
+      "scope": "当前项目版本"
+    },
+    {
+      "name": "document.preview",
+      "description": "读取文档、目录和接口预览，渲染 HTML 前必须消毒",
+      "entry": "渲染文档",
+      "risk": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "path"
+        ]
+      },
+      "output": "content, headings, apiSections, revision, engine",
+      "via": "MCP",
+      "scope": "项目与文件快照"
+    },
+    {
+      "name": "document.read",
+      "description": "获取文档原文和 revision，写入前先读取",
+      "entry": "查看源码 / 获取内容",
+      "risk": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "path"
+        ]
+      },
+      "output": "content, revision, size, lastModified",
+      "via": "MCP",
+      "scope": "项目与文件快照"
+    },
+    {
+      "name": "document.inspect",
+      "description": "根据原文提取标题锚点和 API 契约",
+      "entry": "文档大纲 / 接口识别",
+      "risk": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "path"
+        ]
+      },
+      "output": "headings, api, revision",
+      "via": "MCP",
+      "scope": "项目与文件快照"
+    },
+    {
+      "name": "document.save",
+      "description": "以版本为前提保存 Markdown，新增文件指定 revision 为 new",
+      "entry": "文档保存",
+      "risk": "write",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "content": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "path",
+          "content",
+          "revision"
+        ]
+      },
+      "output": "path, revision, size, lastModified",
+      "via": "MCP",
+      "scope": "文件版本、单路径队列"
+    },
+    {
+      "name": "document.search",
+      "description": "全文搜索，返回相对路径、行号和内容。长搜索可改用 task.search",
+      "entry": "工作区搜索",
+      "risk": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "scope": {
+            "type": "string",
+            "maxLength": 4096
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2000
+          },
+          "caseSensitive": {
+            "type": "boolean"
+          },
+          "regex": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "query"
+        ]
+      },
+      "output": "matches, truncated",
+      "via": "MCP",
+      "scope": "项目与文件快照"
+    },
+    {
+      "name": "server.status",
+      "description": "读取实际端口和局域网状态",
+      "entry": "共享状态",
+      "risk": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false,
+        "required": []
+      },
+      "output": "实际端口、地址、共享状态",
+      "via": "MCP",
+      "scope": "当前实例"
+    },
+    {
+      "name": "server.share",
+      "description": "请求切换共享，保持本机服务运行",
+      "entry": "开启 / 暂停局域网",
+      "risk": "sensitive",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "revision": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "enabled",
+          "revision"
+        ]
+      },
+      "output": "running, status",
+      "via": "MCP",
+      "scope": "当前实例"
+    },
+    {
+      "name": "agent.template",
+      "description": "读取未包含凭据的 MCP 配置模板",
+      "entry": "复制 MCP 配置",
+      "risk": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false,
+        "required": []
+      },
+      "output": "mcpServers",
+      "via": "MCP",
+      "scope": "项目与授权 ID"
+    },
+    {
+      "name": "agent.list",
+      "description": "列出本项目客户端及 MCP 适配器位置",
+      "entry": "Agent 连接与诊断",
+      "risk": "sensitive",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false,
+        "required": []
+      },
+      "output": "clients, script, endpoint, config",
+      "via": "MCP",
+      "scope": "项目与授权 ID"
+    },
+    {
+      "name": "agent.create",
+      "description": "创建仅限本项目的凭据，密钥只向本机用户显示一次",
+      "entry": "添加授权",
+      "risk": "sensitive",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "access": {
+            "type": "string",
+            "enum": [
+              "read",
+              "write"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "label",
+          "access"
+        ]
+      },
+      "output": "id，明文令牌仅桌面一次",
+      "via": "MCP",
+      "scope": "项目与授权 ID"
+    },
+    {
+      "name": "agent.revoke",
+      "description": "撤销同一工作区的客户端权限与待决申请",
+      "entry": "撤销授权",
+      "risk": "sensitive",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id"
+        ]
+      },
+      "output": "revoked",
+      "via": "MCP",
+      "scope": "项目与授权 ID"
+    },
+    {
+      "name": "settings.view",
+      "description": "显示、搜索或关闭指定窗口的设置",
+      "entry": "设置导航与搜索",
+      "risk": "write",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "windowId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "section": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "query": {
+            "type": "string",
+            "maxLength": 4096
+          },
+          "open": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "windowId"
+        ]
+      },
+      "output": "open, section, query, sections",
+      "via": "MCP",
+      "scope": "窗口与导航上下文"
+    },
+    {
+      "name": "view.menu",
+      "description": "展示指定菜单或关闭菜单，tab 可指定打开的文档路径。",
+      "entry": "文件、视图、窗口及标签右键菜单",
+      "risk": "write",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "windowId",
+          "menu"
+        ],
+        "properties": {
+          "windowId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "menu": {
+            "type": "string",
+            "enum": [
+              "file",
+              "view",
+              "window",
+              "tab",
+              "close"
+            ]
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          }
+        }
+      },
+      "output": "menu",
+      "via": "MCP",
+      "scope": "窗口与导航上下文"
+    },
+    {
+      "name": "view.state",
+      "description": "获取指定窗口的当前文档、标签、显示模式、阅读进度、面板与导航版本。",
+      "entry": "标题栏、标签栏与阅读状态",
+      "risk": "read",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "windowId"
+        ],
+        "properties": {
+          "windowId": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      },
+      "output": "path, navigation, mode, layout, tabs",
+      "via": "MCP",
+      "scope": "窗口与导航上下文"
+    },
+    {
+      "name": "view.open",
+      "description": "打开项目内的 Markdown 相对路径或工作台文档链接，可同时定位标题。不会导航到外部网站。",
+      "entry": "文件树、文档标签、地址栏、Ctrl+1…9",
+      "risk": "write",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "windowId",
+          "path"
+        ],
+        "properties": {
+          "windowId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          },
+          "headingId": {
+            "type": "string",
+            "maxLength": 1024
+          },
+          "expectedPath": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048,
+            "description": "若指定，仅在该文档仍为当前文档时执行。"
+          },
+          "force": {
+            "type": "boolean"
+          }
+        }
+      },
+      "output": "文档与窗口状态",
+      "via": "MCP",
+      "scope": "窗口与导航上下文"
+    },
+    {
+      "name": "view.refresh",
+      "description": "刷新当前文档，无打开文档时刷新目录。",
+      "entry": "刷新当前文档",
+      "risk": "write",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "windowId"
+        ],
+        "properties": {
+          "windowId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "expectedPath": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048,
+            "description": "若指定，仅在该文档仍为当前文档时执行。"
+          }
+        }
+      },
+      "output": "文档与窗口状态",
+      "via": "MCP",
+      "scope": "窗口与导航上下文"
+    },
+    {
+      "name": "view.mode",
+      "description": "切换文档的预览或原文模式，保留相对阅读进度。",
+      "entry": "预览、原文本",
+      "risk": "write",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "windowId",
+          "mode"
+        ],
+        "properties": {
+          "windowId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "preview",
+              "raw"
+            ]
+          },
+          "expectedPath": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048,
+            "description": "若指定，仅在该文档仍为当前文档时执行。"
+          }
+        }
+      },
+      "output": "mode, path",
+      "via": "MCP",
+      "scope": "窗口与导航上下文"
+    },
+    {
+      "name": "view.position",
+      "description": "将阅读位置设为 0 到 1 的进度，0 为顶部。",
+      "entry": "滚动与返回顶部",
+      "risk": "write",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "windowId",
+          "progress"
+        ],
+        "properties": {
+          "windowId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "progress": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "expectedPath": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048,
+            "description": "若指定，仅在该文档仍为当前文档时执行。"
+          }
+        }
+      },
+      "output": "progress",
+      "via": "MCP",
+      "scope": "窗口与导航上下文"
+    },
+    {
+      "name": "view.outline",
+      "description": "获取当前文档标题、折叠状态和可调用的接口段落，支持关键词过滤。",
+      "entry": "大纲与标题查找",
+      "risk": "read",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "windowId"
+        ],
+        "properties": {
+          "windowId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "query": {
+            "type": "string",
+            "maxLength": 1024
+          },
+          "expectedPath": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048,
+            "description": "若指定，仅在该文档仍为当前文档时执行。"
+          }
+        }
+      },
+      "output": "path, headings",
+      "via": "MCP",
+      "scope": "窗口与导航上下文"
+    },
+    {
+      "name": "view.heading",
+      "description": "使用 view.outline 返回的标题 ID 定位并展开上级章节。",
+      "entry": "大纲跳转、面包屑与标题定位",
+      "risk": "write",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "windowId",
+          "headingId"
+        ],
+        "properties": {
+          "windowId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "headingId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          },
+          "expectedPath": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048,
+            "description": "若指定，仅在该文档仍为当前文档时执行。"
+          }
+        }
+      },
+      "output": "headingId, path",
+      "via": "MCP",
+      "scope": "窗口与导航上下文"
+    },
+    {
+      "name": "view.fold",
+      "description": "指定标题在大纲或正文中的折叠状态。",
+      "entry": "大纲展开、章节折叠",
+      "risk": "write",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "windowId",
+          "headingId",
+          "target",
+          "collapsed"
+        ],
+        "properties": {
+          "windowId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "headingId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          },
+          "target": {
+            "type": "string",
+            "enum": [
+              "outline",
+              "document"
+            ]
+          },
+          "collapsed": {
+            "type": "boolean"
+          },
+          "expectedPath": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048,
+            "description": "若指定，仅在该文档仍为当前文档时执行。"
+          }
+        }
+      },
+      "output": "headingId, target, collapsed",
+      "via": "MCP",
+      "scope": "窗口与导航上下文"
+    },
+    {
+      "name": "view.layout",
+      "description": "设置窗口侧栏、大纲、API 面板或沉浸阅读。单独传 immersive 可恢复先前布局。",
+      "entry": "视图菜单、面板与沉浸阅读",
+      "risk": "write",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "windowId"
+        ],
+        "properties": {
+          "windowId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "sidebar": {
+            "type": "boolean"
+          },
+          "outline": {
+            "type": "boolean"
+          },
+          "api": {
+            "type": "boolean"
+          },
+          "immersive": {
+            "type": "boolean"
+          }
+        }
+      },
+      "output": "面板可见性",
+      "via": "MCP",
+      "scope": "窗口与导航上下文"
+    },
+    {
+      "name": "view.tabs.close",
+      "description": "关闭指定标签、其余标签或全部标签。one 和 others 需要 path。",
+      "entry": "标签菜单、Ctrl+W",
+      "risk": "write",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "windowId",
+          "strategy"
+        ],
+        "properties": {
+          "windowId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "strategy": {
+            "type": "string",
+            "enum": [
+              "one",
+              "others",
+              "all"
+            ]
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          },
+          "expectedPath": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048,
+            "description": "若指定，仅在该文档仍为当前文档时执行。"
+          }
+        }
+      },
+      "output": "剩余标签与当前文档",
+      "via": "MCP",
+      "scope": "窗口与导航上下文"
+    },
+    {
+      "name": "view.tree.search",
+      "description": "筛选目录及匹配文件，空 query 清除过滤。",
+      "entry": "按文件名、路径筛选",
+      "risk": "write",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "windowId",
+          "query"
+        ],
+        "properties": {
+          "windowId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "query": {
+            "type": "string",
+            "maxLength": 1024
+          }
+        }
+      },
+      "output": "files",
+      "via": "MCP",
+      "scope": "窗口与导航上下文"
+    },
+    {
+      "name": "view.tree.folder",
+      "description": "展开或收起指定项目相对目录。",
+      "entry": "文件树展开、收起",
+      "risk": "write",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "windowId",
+          "path",
+          "expanded"
+        ],
+        "properties": {
+          "windowId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          },
+          "expanded": {
+            "type": "boolean"
+          }
+        }
+      },
+      "output": "path, expanded",
+      "via": "MCP",
+      "scope": "窗口与导航上下文"
+    },
+    {
+      "name": "view.tree.reveal",
+      "description": "清除文件筛选，在目录中定位当前文件。",
+      "entry": "定位当前文件",
+      "risk": "write",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "windowId"
+        ],
+        "properties": {
+          "windowId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "expectedPath": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048,
+            "description": "若指定，仅在该文档仍为当前文档时执行。"
+          }
+        }
+      },
+      "output": "path",
+      "via": "MCP",
+      "scope": "窗口与导航上下文"
+    },
+    {
+      "name": "view.find",
+      "description": "在预览中搜索和定位，支持大小写及全字匹配。search 需要 query。",
+      "entry": "Ctrl+F、本页搜索、上一个、下一个",
+      "risk": "write",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "windowId",
+          "action"
+        ],
+        "properties": {
+          "windowId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "search",
+              "next",
+              "previous",
+              "close"
+            ]
+          },
+          "query": {
+            "type": "string",
+            "maxLength": 1024
+          },
+          "caseSensitive": {
+            "type": "boolean"
+          },
+          "wholeWord": {
+            "type": "boolean"
+          },
+          "expectedPath": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048,
+            "description": "若指定，仅在该文档仍为当前文档时执行。"
+          }
+        }
+      },
+      "output": "匹配数量及当前位置",
+      "via": "MCP",
+      "scope": "窗口与导航上下文"
+    },
+    {
+      "name": "view.search",
+      "description": "检索整个工作区，返回匹配路径、行号及截断状态。展开/收起需要 path，关闭同时取消未完成的搜索。",
+      "entry": "双击 Shift 与全局搜索",
+      "risk": "write",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "windowId",
+          "action"
+        ],
+        "properties": {
+          "windowId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "search",
+              "expand",
+              "collapse",
+              "close"
+            ]
+          },
+          "query": {
+            "type": "string",
+            "maxLength": 1024
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          }
+        }
+      },
+      "output": "匹配行、文件、截断状态或窗口状态",
+      "via": "MCP",
+      "scope": "窗口与导航上下文"
+    },
+    {
+      "name": "view.copy",
+      "description": "复制到系统剪贴板。code 需要从 0 开始的 codeIndex，name/localUrl 可指定 path。",
+      "entry": "复制文件名、链接、代码、局域网分享",
+      "risk": "sensitive",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "windowId",
+          "kind"
+        ],
+        "properties": {
+          "windowId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "name",
+              "localUrl",
+              "documentUrl",
+              "lan",
+              "code"
+            ]
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          },
+          "codeIndex": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "expectedPath": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048,
+            "description": "若指定，仅在该文档仍为当前文档时执行。"
+          }
+        }
+      },
+      "output": "copied, kind",
+      "via": "MCP",
+      "scope": "窗口与导航上下文"
+    },
+    {
+      "name": "view.download",
+      "description": "将当前文档交给浏览器下载管理器。返回启动状态，不代表文件已保存。",
+      "entry": "下载原文",
+      "risk": "sensitive",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "windowId"
+        ],
+        "properties": {
+          "windowId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "expectedPath": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048,
+            "description": "若指定，仅在该文档仍为当前文档时执行。"
+          }
+        }
+      },
+      "output": "started, path",
+      "via": "MCP",
+      "scope": "窗口与导航上下文"
+    },
+    {
+      "name": "view.history.clear",
+      "description": "清除本窗口的阅读记录、访问历史和地址记录，保留打开的标签。",
+      "entry": "隐私与数据 › 清除历史",
+      "risk": "sensitive",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "windowId"
+        ],
+        "properties": {
+          "windowId": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      },
+      "output": "cleared",
+      "via": "MCP",
+      "scope": "窗口与导航上下文"
+    },
+    {
+      "name": "view.api.state",
+      "description": "获取请求标签、活动标签、请求修订号和运行状态。省略请求体、参数值及响应正文。",
+      "entry": "接口调试面板、状态与版本",
+      "risk": "sensitive",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "windowId"
+        ],
+        "properties": {
+          "windowId": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      },
+      "output": "revision, origin, tabs, pending",
+      "via": "MCP",
+      "scope": "窗口、标签、请求版本或编号"
+    },
+    {
+      "name": "view.api.configure",
+      "description": "修改调试目标主机名和端口。不得包含协议、路径、凭据或查询。",
+      "entry": "服务地址与端口",
+      "risk": "sensitive",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "windowId",
+          "revision",
+          "host",
+          "port"
+        ],
+        "properties": {
+          "windowId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "revision": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 150,
+            "description": "使用最近一次 view.api.state 的 revision，若已变化则重新检查。"
+          },
+          "host": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          }
+        }
+      },
+      "output": "新请求状态",
+      "via": "MCP",
+      "scope": "窗口、标签、请求版本或编号"
+    },
+    {
+      "name": "view.api.tab",
+      "description": "新建、选中或关闭接口请求标签。选中和关闭需要 tabId。",
+      "entry": "请求标签新增、切换与关闭",
+      "risk": "sensitive",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "windowId",
+          "revision",
+          "action"
+        ],
+        "properties": {
+          "windowId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "revision": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 150,
+            "description": "使用最近一次 view.api.state 的 revision，若已变化则重新检查。"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "create",
+              "select",
+              "close"
+            ]
+          },
+          "tabId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 150
+          }
+        }
+      },
+      "output": "activeTabId, tabs, revision",
+      "via": "MCP",
+      "scope": "窗口、标签、请求版本或编号"
+    },
+    {
+      "name": "view.api.edit",
+      "description": "修改活动请求。pathTemplate 是相对路径。参数数组整体替换，空数组用于清除。",
+      "entry": "HTTP 方法、URL、路径参数、查询参数及请求体",
+      "risk": "sensitive",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "windowId",
+          "revision"
+        ],
+        "properties": {
+          "windowId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "revision": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 150,
+            "description": "使用最近一次 view.api.state 的 revision，若已变化则重新检查。"
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "GET",
+              "POST"
+            ]
+          },
+          "pathTemplate": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          },
+          "pathParams": {
+            "type": "array",
+            "maxItems": 200,
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string",
+                  "maxLength": 1024
+                },
+                "value": {
+                  "type": "string",
+                  "maxLength": 16384
+                }
+              },
+              "required": [
+                "key",
+                "value"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "queryParams": {
+            "type": "array",
+            "maxItems": 200,
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string",
+                  "maxLength": 1024
+                },
+                "value": {
+                  "type": "string",
+                  "maxLength": 16384
+                }
+              },
+              "required": [
+                "key",
+                "value"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "body": {
+            "type": "string",
+            "maxLength": 262144
+          }
+        }
+      },
+      "output": "新请求版本",
+      "via": "MCP",
+      "scope": "窗口、标签、请求版本或编号"
+    },
+    {
+      "name": "view.api.import",
+      "description": "将指定章节的接口定义载入当前请求标签，不发送网络请求。",
+      "entry": "从请求参数或请求体调用",
+      "risk": "sensitive",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "windowId",
+          "revision",
+          "headingId"
+        ],
+        "properties": {
+          "windowId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "revision": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 150,
+            "description": "使用最近一次 view.api.state 的 revision，若已变化则重新检查。"
+          },
+          "headingId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          }
+        }
+      },
+      "output": "新请求状态",
+      "via": "MCP",
+      "scope": "窗口、标签、请求版本或编号"
+    },
+    {
+      "name": "view.api.clear",
+      "description": "清空活动请求参数、正文和响应。",
+      "entry": "清空请求",
+      "risk": "sensitive",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "windowId",
+          "revision"
+        ],
+        "properties": {
+          "windowId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "revision": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 150,
+            "description": "使用最近一次 view.api.state 的 revision，若已变化则重新检查。"
+          }
+        }
+      },
+      "output": "重置后的请求状态",
+      "via": "MCP",
+      "scope": "窗口、标签、请求版本或编号"
+    },
+    {
+      "name": "view.api.send",
+      "description": "发送已授权的活动请求，requestId 必须唯一。超时、取消或结果未知时不要自动重试。",
+      "entry": "发送请求",
+      "risk": "sensitive",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "windowId",
+          "revision",
+          "requestId"
+        ],
+        "properties": {
+          "windowId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "revision": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 150,
+            "description": "使用最近一次 view.api.state 的 revision，若已变化则重新检查。"
+          },
+          "requestId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 150
+          }
+        }
+      },
+      "output": "status, recorded, outcome, requestId",
+      "via": "MCP",
+      "scope": "窗口、标签、请求版本或编号"
+    },
+    {
+      "name": "view.api.cancel",
+      "description": "取消指定 requestId 的等待。对端是否执行可能未知。",
+      "entry": "取消请求",
+      "risk": "sensitive",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "windowId",
+          "requestId"
+        ],
+        "properties": {
+          "windowId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "requestId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 150
+          }
+        }
+      },
+      "output": "cancelled, outcome",
+      "via": "MCP",
+      "scope": "窗口、标签、请求版本或编号"
+    },
+    {
+      "name": "view.api.section",
+      "description": "设置接口面板指定区块的折叠状态。",
+      "entry": "请求参数、请求体、响应面板折叠",
+      "risk": "write",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "windowId",
+          "section",
+          "collapsed"
+        ],
+        "properties": {
+          "windowId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "section": {
+            "type": "string",
+            "enum": [
+              "request-params",
+              "request-body",
+              "response-body"
+            ]
+          },
+          "collapsed": {
+            "type": "boolean"
+          }
+        }
+      },
+      "output": "section, collapsed",
+      "via": "MCP",
+      "scope": "窗口、标签、请求版本或编号"
+    },
+    {
+      "name": "view.api.result",
+      "description": "经本机用户确认，读取当前标签最近一次已记录响应。按请求编号与版本校验，敏感字段脱敏，最多返回 64 Ki 个字符。",
+      "entry": "读取已返回的响应正文",
+      "risk": "sensitive",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "windowId",
+          "revision",
+          "requestId"
+        ],
+        "properties": {
+          "windowId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "revision": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 150
+          },
+          "requestId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 150
+          }
+        }
+      },
+      "output": "status, format, body, truncated",
+      "via": "MCP",
+      "scope": "窗口、标签、请求版本或编号"
+    },
+    {
+      "name": "view.api.response",
+      "description": "切换响应视图；可使用 JSON Pointer 选择折叠节点，空指针指向根。仅返回状态，不披露内容。",
+      "entry": "响应原文、JSON 预览与节点折叠",
+      "risk": "sensitive",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "windowId",
+          "revision",
+          "mode"
+        ],
+        "properties": {
+          "windowId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "revision": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 150,
+            "description": "使用最近一次 view.api.state 的 revision，若已变化则重新检查。"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "preview",
+              "raw"
+            ]
+          },
+          "pointer": {
+            "type": "string",
+            "maxLength": 1024
+          },
+          "collapsed": {
+            "type": "boolean"
+          }
+        }
+      },
+      "output": "mode, pointer, collapsed",
+      "via": "MCP",
+      "scope": "窗口、标签、请求版本或编号"
+    },
+    {
+      "name": "window.list",
+      "description": "列出桌面窗口和实际状态",
+      "entry": "窗口列表",
+      "risk": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false,
+        "required": []
+      },
+      "output": "窗口状态数组",
+      "via": "MCP",
+      "scope": "窗口 ID"
+    },
+    {
+      "name": "window.new",
+      "description": "打开当前工作区的新窗口，可指定文档路径",
+      "entry": "新建窗口",
+      "risk": "sensitive",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        },
+        "additionalProperties": false,
+        "required": []
+      },
+      "output": "windowId, visible",
+      "via": "MCP",
+      "scope": "窗口 ID"
+    },
+    {
+      "name": "window.state",
+      "description": "读取指定窗口的可见性、缩放及最大化状态",
+      "entry": "窗口状态",
+      "risk": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "windowId": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "windowId"
+        ]
+      },
+      "output": "窗口状态",
+      "via": "MCP",
+      "scope": "窗口 ID"
+    },
+    {
+      "name": "window.show",
+      "description": "请求显示并聚焦指定窗口",
+      "entry": "托盘打开工作台",
+      "risk": "sensitive",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "windowId": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "windowId"
+        ]
+      },
+      "output": "窗口状态",
+      "via": "MCP",
+      "scope": "窗口 ID"
+    },
+    {
+      "name": "window.minimize",
+      "description": "最小化指定窗口",
+      "entry": "最小化",
+      "risk": "sensitive",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "windowId": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "windowId"
+        ]
+      },
+      "output": "requested",
+      "via": "MCP",
+      "scope": "窗口 ID"
+    },
+    {
+      "name": "window.maximize",
+      "description": "切换或指定最大化状态",
+      "entry": "最大化 / 还原",
+      "risk": "sensitive",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "windowId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "windowId"
+        ]
+      },
+      "output": "requested",
+      "via": "MCP",
+      "scope": "窗口 ID"
+    },
+    {
+      "name": "window.zoom",
+      "description": "调整界面缩放，所有窗口使用一致比例",
+      "entry": "放大、缩小、还原",
+      "risk": "write",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "windowId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "in",
+              "out",
+              "reset"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "windowId",
+          "action"
+        ]
+      },
+      "output": "uiScale",
+      "via": "MCP",
+      "scope": "窗口入口、全局比例"
+    },
+    {
+      "name": "window.close",
+      "description": "依照用户偏好关闭窗口或请求确认",
+      "entry": "关闭窗口",
+      "risk": "sensitive",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "windowId": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "windowId"
+        ]
+      },
+      "output": "requested",
+      "via": "MCP",
+      "scope": "窗口 ID"
+    },
+    {
+      "name": "window.performClose",
+      "description": "选择托盘、退出或取消关闭，需用户授权",
+      "entry": "关闭确认 / 取消",
+      "risk": "sensitive",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "windowId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "minimize-to-tray",
+              "exit",
+              "cancel"
+            ]
+          },
+          "remember": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "windowId",
+          "action"
+        ]
+      },
+      "output": "requested 或 open",
+      "via": "MCP",
+      "scope": "窗口 ID"
+    },
+    {
+      "name": "app.restart",
+      "description": "请求重新启动应用",
+      "entry": "重启应用",
+      "risk": "sensitive",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false,
+        "required": []
+      },
+      "output": "requested",
+      "via": "MCP",
+      "scope": "当前实例"
+    },
+    {
+      "name": "app.info",
+      "description": "应用版本、平台和实际共享地址",
+      "entry": "关于",
+      "risk": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false,
+        "required": []
+      },
+      "output": "版本、平台、实际端口",
+      "via": "MCP",
+      "scope": "当前实例"
+    },
+    {
+      "name": "app.diagnostics",
+      "description": "脱敏运行状态，不含目录、文档、令牌或局域网地址",
+      "entry": "复制诊断信息",
+      "risk": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false,
+        "required": []
+      },
+      "output": "脱敏诊断",
+      "via": "MCP",
+      "scope": "当前实例"
+    },
+    {
+      "name": "app.checkUpdate",
+      "description": "向项目 GitHub 查询最新正式版",
+      "entry": "检查更新",
+      "risk": "sensitive",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false,
+        "required": []
+      },
+      "output": "version, url",
+      "via": "MCP",
+      "scope": "当前实例"
+    },
+    {
+      "name": "app.openReleases",
+      "description": "在浏览器打开项目发行说明",
+      "entry": "发行说明",
+      "risk": "sensitive",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false,
+        "required": []
+      },
+      "output": "opened",
+      "via": "MCP",
+      "scope": "当前实例"
+    }
+  ]
+}

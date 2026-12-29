@@ -1,9 +1,17 @@
+import { escapeHtml, renderTocHtml, type ApiSectionItem, parseMarkdown } from './markdown'
+export * from './markdown'
+import { Worker } from 'node:worker_threads'
 import http from 'http'
+import { safePath, listDocuments, readDocument } from './documents'
+import { atomicText, fail } from './profile'
+import type { NativeBus } from './native'
+import { agentRequest } from './gateway'
 import fs from 'fs'
 import path from 'path'
 import os from 'os'
 import { once } from 'events'
 import type { AddressInfo } from 'net'
+import { createConnection } from 'node:net'
 import { fileURLToPath } from 'url'
 
 const _currentFilename = typeof import.meta !== 'undefined' && import.meta.url ? fileURLToPath(import.meta.url) : (typeof __filename !== 'undefined' ? __filename : '')
@@ -15,34 +23,7 @@ export interface WorkspaceConfig {
   exists: boolean
   fallbackToDesktop: boolean
   supportsDirectoryPicker: boolean
-}
-
-export interface ApiParamItem {
-  name: string
-  type: string
-  required: string
-  description: string
-}
-
-export interface ApiSectionItem {
-  sectionType: 'requestParams' | 'requestBody'
-  headingText: string
-  headingId: string
-  interfaceTitle: string
-  interfaceHeadingText: string
-  interfaceHeadingId: string
-  path: string
-  method: string
-  pathParams: ApiParamItem[]
-  params: ApiParamItem[]
-  bodyExample: string
-  sourceLine?: number
-}
-
-export interface TocItem {
-  level: number
-  text: string
-  id: string
+  revision?: string
 }
 
 export interface SidebarData {
@@ -64,6 +45,9 @@ export interface DocumentData {
   cacheHit: boolean
   fileLastModified: number
   fileSize: number
+  revision?: string
+  headings?: ReturnType<typeof parseMarkdown>['headings']
+  engine?: 'worker' | 'inline'
 }
 
 export interface ServerStatus {
@@ -87,17 +71,16 @@ const SERVER_PORT_ATTEMPTS = 10
 const FOLDER_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" fill="none"></path></svg>`
 const FILE_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"></path><polyline points="13 2 13 9 20 9"></polyline></svg>`
 
-const CHANGE_MARKER_REGEX = /^(.*?)(\s+\/change)\s*$/
-const HEADING_REGEX = /^\s*(#{1,6})\s+(.+?)\s*$/
-const API_NAME_REGEX = /^\s*-\s*(?:\*\*)?(?:接口名称|接口定义|名称)(?:\*\*)?\s*[:：]\s*`?(.+?)`?\s*$/
-const API_PATH_REGEX = /^\s*-\s*(?:\*\*)?(?:接口路径|接口地址|请求路径|URL|Url|url)(?:\*\*)?\s*[:：]\s*`?(.+?)`?\s*$/
-const API_METHOD_REGEX = /^\s*-\s*(?:\*\*)?(?:请求方式|请求方法|方法|Method|method)(?:\*\*)?\s*[:：]\s*`?([A-Za-z]+)`?\s*$/
-const PATH_PARAM_PLACEHOLDER_REGEX = /\{([^{}]+)\}/g
-const CODE_FENCE_REGEX = /^\s*```\s*(.*?)\s*$/
-
 // ---------------- Network Helpers ----------------
 
+let lanAddress: { value: string; expires: number } | undefined
 export function getLanIpAddress(): string {
+  if (!lanAddress || Date.now() >= lanAddress.expires) {
+    lanAddress = { value: resolveLanIp(), expires: Date.now() + 5000 }
+  }
+  return lanAddress.value
+}
+function resolveLanIp(): string {
   const interfaces = os.networkInterfaces()
   const candidates: string[] = []
 
@@ -134,18 +117,10 @@ function getDesktopPath(): string {
 }
 
 function unescapeJavaPropertiesValue(val: string): string {
-  if (!val) return ''
-  // 1. Unescape \uXXXX
-  let res = val.replace(/\\u([0-9a-fA-F]{4})/g, (_, hex) => {
-    return String.fromCharCode(parseInt(hex, 16))
-  })
-  // 2. Unescape \:, \=, \ , etc.
-  res = res.replace(/\\([:= ])/g, '$1')
-  // 3. Unescape \t, \n, \r, \f
-  res = res.replace(/\\t/g, '\t').replace(/\\n/g, '\n').replace(/\\r/g, '\r').replace(/\\f/g, '\f')
-  // 4. Unescape \\
-  res = res.replace(/\\\\/g, '\\')
-  return res
+  // Parse each escape exactly once. In particular, \\test is a path, not a tab.
+  const escaped: Record<string, string> = { t: '\t', n: '\n', r: '\r', f: '\f' }
+  return val.replace(/\\(?:u([0-9a-fA-F]{4})|([\\:= tnrf]))/g, (_, hex, char) =>
+    hex ? String.fromCharCode(parseInt(hex, 16)) : escaped[char] || char)
 }
 
 function escapeJavaPropertiesValue(val: string): string {
@@ -193,17 +168,23 @@ export function saveWorkspacePath(workspacePath: string): void {
   for (const [k, v] of Object.entries(properties)) {
     lines.push(`${k}=${escapeJavaPropertiesValue(v)}`)
   }
-  fs.writeFileSync(configFile, lines.join('\n'), 'utf-8')
+  atomicText(configFile, lines.join('\n'))
+  startupWorkspace = undefined
 }
 
+let startupWorkspace: string | undefined
+export function useStartupWorkspace(value: string) { startupWorkspace = value || DEFAULT_BASE_PATH }
 function readConfiguredWorkspacePath(): string {
-  const props = loadWorkspaceProperties()
-  const configured = props[WORKSPACE_CONFIG_KEY]
-  if (configured && configured.trim()) {
-    return configured.trim()
+  if (startupWorkspace) return startupWorkspace
+  const file = fs.statSync(getWorkspaceConfigFile(), { throwIfNoEntry: false })
+  const stamp = file ? [file.ino, file.size, file.mtimeMs, file.ctimeMs].join('/') : ''
+  if (!cachedWorkspace || cachedWorkspace.stamp !== stamp) {
+    const configured = loadWorkspaceProperties()[WORKSPACE_CONFIG_KEY]?.trim()
+    cachedWorkspace = { stamp, dir: configured || DEFAULT_BASE_PATH }
   }
-  return DEFAULT_BASE_PATH
+  return cachedWorkspace.dir
 }
+let cachedWorkspace: { stamp: string; dir: string } | undefined
 
 function normalizeAbsoluteDirectory(rawPath: string | null | undefined): string | null {
   if (!rawPath || !rawPath.trim()) {
@@ -211,7 +192,7 @@ function normalizeAbsoluteDirectory(rawPath: string | null | undefined): string 
   }
   try {
     const candidate = path.normalize(path.resolve(rawPath.trim()))
-    if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) {
+    if (fs.statSync(candidate, { throwIfNoEntry: false })?.isDirectory()) {
       return candidate
     }
   } catch (err) {
@@ -231,9 +212,10 @@ export function getWorkspaceConfig(): WorkspaceConfig {
   return {
     configuredPath,
     effectivePath,
-    exists: normalizeAbsoluteDirectory(configuredPath) !== null,
+    exists: !fallbackToDesktop,
     fallbackToDesktop,
     supportsDirectoryPicker: true,
+    revision: savedOptions.revision?.(effectivePath),
   }
 }
 
@@ -260,35 +242,18 @@ export function normalizeRelativePath(value: string | null | undefined): string 
 }
 
 export function resolveScopePath(scope: string): string | null {
-  try {
-    const base = getEffectiveWorkspaceBase()
-    if (!scope || !scope.trim()) {
-      return base
-    }
-    const resolved = path.normalize(path.resolve(base, scope.replace(/\//g, path.sep)))
-    if (!resolved.toLowerCase().startsWith(base.toLowerCase())) {
-      return null
-    }
-    return resolved
-  } catch (err) {
-    console.warn('Scope 解析失败:', scope)
-    return null
-  }
+  try { return safePath(getEffectiveWorkspaceBase(), scope, 'directory') } catch { return null }
 }
 
 export function resolveMarkdownPath(relativePath: string): string | null {
-  return resolveScopePath(relativePath)
+  try { return safePath(getEffectiveWorkspaceBase(), relativePath, 'file') } catch { return null }
 }
 
 // ---------------- In-Memory Caching ----------------
 
 interface CachedDocument {
-  title: string
-  content: string
-  toc: string
-  apiSections: ApiSectionItem[]
-  mtime: number
-  size: number
+  stamp: string
+  data: DocumentData
 }
 
 interface CachedSidebar {
@@ -341,11 +306,11 @@ function listMdFilesRecursive(base: string, current: string, files: string[], ma
     for (const entry of entries) {
       const entryName = entry.name
       if (entry.isDirectory()) {
-        if (!IGNORED_DIRS.has(entryName) && !entryName.startsWith('.')) {
+        if (!IGNORED_DIRS.has(entryName) && !entryName.startsWith('.') && !savedOptions.ignore?.().includes(entryName)) {
           const subPath = path.join(current, entryName)
           listMdFilesRecursive(base, subPath, files, maxDepth - 1)
         }
-      } else if (entryName.toLowerCase().endsWith('.md')) {
+      } else if (entry.isFile() && entryName.toLowerCase().endsWith('.md')) {
         const fullPath = path.join(current, entryName)
         const rel = path.relative(base, fullPath).replace(/\\/g, '/')
         files.push(rel)
@@ -385,898 +350,6 @@ export function computeDirectoriesFromFiles(files: string[]): string[] {
   sorted.splice(sorted.indexOf(''), 1)
   sorted.unshift('')
   return sorted
-}
-
-// ---------------- Markdown Parsing & Utilities ----------------
-
-function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;')
-}
-
-function processBackslashEscapes(text: string): string {
-  return text
-    .replace(/\\\\/g, '&#92;')
-    .replace(/\\`/g, '&#96;')
-    .replace(/\\\*/g, '&#42;')
-    .replace(/\\_/g, '&#95;')
-    .replace(/\\\{/g, '&#123;')
-    .replace(/\\\}/g, '&#125;')
-    .replace(/\\\[/g, '&#91;')
-    .replace(/\\\]/g, '&#93;')
-    .replace(/\\\(/g, '&#40;')
-    .replace(/\\\)/g, '&#41;')
-    .replace(/\\#/g, '&#35;')
-    .replace(/\\\+/g, '&#43;')
-    .replace(/\\-/g, '&#45;')
-    .replace(/\\\./g, '&#46;')
-    .replace(/\\!/g, '&#33;')
-    .replace(/\\\|/g, '&#124;')
-}
-
-function processInline(text: string): string {
-  if (!text) return ''
-
-  // 1. 优先保护行内代码块 `...`，防止代码/URL 内部的下划线和特殊符号被误解析
-  const codeSpans: string[] = []
-  let res = text.replace(/`([^`]+)`/g, (_, code) => {
-    const idx = codeSpans.length
-    codeSpans.push(`<code>${escapeHtml(code)}</code>`)
-    return `\x00CODE_${idx}\x00`
-  })
-
-  // 2. 保护 Markdown 链接 [text](url) 与图片 ![alt](url)，防止 URL 内部的下划线被转义
-  const linkSpans: string[] = []
-  res = res.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_, alt, url) => {
-    const idx = linkSpans.length
-    linkSpans.push(`<img src="${escapeHtml(url)}" alt="${escapeHtml(alt)}">`)
-    return `\x00LINK_${idx}\x00`
-  })
-  res = res.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, label, url) => {
-    const idx = linkSpans.length
-    linkSpans.push(`<a href="${escapeHtml(url)}">${processInline(label)}</a>`)
-    return `\x00LINK_${idx}\x00`
-  })
-
-  // 3. 自动保护所有 URL 与接口路径（含 / 或 http:// 等），彻底杜绝 URL 内部下划线误转斜体
-  const urlSpans: string[] = []
-  res = res.replace(/(?:https?:\/\/[^\s<]+|\/[a-zA-Z0-9_./-]+)/g, (url) => {
-    const idx = urlSpans.length
-    urlSpans.push(url)
-    return `\x00URL_${idx}\x00`
-  })
-
-  // 4. 自动保护蛇形命名标识符（如 delete_by_name, is_deleted, user_id 等变量/字段名）
-  const identSpans: string[] = []
-  res = res.replace(/\b[a-zA-Z0-9]+(?:_[a-zA-Z0-9]+)+\b/g, (ident) => {
-    const idx = identSpans.length
-    identSpans.push(ident)
-    return `\x00IDENT_${idx}\x00`
-  })
-
-  // 5. 处理反斜杠转义
-  res = processBackslashEscapes(res)
-
-  // 6. 粗体：**text** 以及严格独立的 __text__
-  res = res.replace(/\*\*([^*\n]+?)\*\*/g, '<strong>$1</strong>')
-  res = res.replace(/(?:^|\s)__([^_]+?)__(?=\s|$)/g, (match, p1) => {
-    const leadSpace = match.startsWith(' ') ? ' ' : ''
-    return `${leadSpace}<strong>${p1}</strong>`
-  })
-
-  // 7. 斜体：*text* 以及严格独立的 _text_（前后必须有空格或起止，不能是路径或单词的一部分）
-  res = res.replace(/\*([^*\n]+?)\*/g, '<em>$1</em>')
-  res = res.replace(/(?:^|\s)_([^_]+?)_(?=\s|$)/g, (match, p1) => {
-    const leadSpace = match.startsWith(' ') ? ' ' : ''
-    return `${leadSpace}<em>${p1}</em>`
-  })
-
-  // 8. 将转义的下划线 &#95; 还原为字面量 _
-  res = res.replace(/&#95;/g, '_')
-
-  // 9. 还原用 NUL 字符标记的内部占位符。
-  /* eslint-disable no-control-regex */
-  res = res.replace(/\x00IDENT_(\d+)\x00/g, (_, idx) => identSpans[parseInt(idx, 10)] || '')
-  res = res.replace(/\x00URL_(\d+)\x00/g, (_, idx) => urlSpans[parseInt(idx, 10)] || '')
-  res = res.replace(/\x00LINK_(\d+)\x00/g, (_, idx) => linkSpans[parseInt(idx, 10)] || '')
-  res = res.replace(/\x00CODE_(\d+)\x00/g, (_, idx) => codeSpans[parseInt(idx, 10)] || '')
-  /* eslint-enable no-control-regex */
-
-  return res
-}
-
-function isChangeMarked(line: string): boolean {
-  return Boolean(line && CHANGE_MARKER_REGEX.test(line))
-}
-
-function stripChangeMarker(line: string): string {
-  if (!line) return ''
-  const m = CHANGE_MARKER_REGEX.exec(line)
-  return m ? m[1] : line
-}
-
-function changeClass(changed: boolean): string {
-  return changed ? ' class="md-change-line"' : ''
-}
-
-function generateAnchorId(headingText: string): string {
-  return headingText
-    .toLowerCase()
-    .replace(/[^\u4e00-\u9fa5a-z0-9\s-]/g, '')
-    .replace(/[\s-]+/g, '-')
-    .trim()
-}
-
-function generateUniqueAnchorId(headingText: string, anchorCounts: Map<string, number>): string {
-  const base = generateAnchorId(headingText)
-  const count = (anchorCounts.get(base) || 0) + 1
-  anchorCounts.set(base, count)
-  return count === 1 ? base : `${base}-${count}`
-}
-
-function handleFrontMatter(md: string): string {
-  if (md.startsWith('---')) {
-    const endIndex = md.indexOf('---', 3)
-    if (endIndex > 0) {
-      return (
-        `<div class="front-matter"><pre><code>` +
-        escapeHtml(md.substring(3, endIndex).trim()) +
-        `</code></pre></div>\n` +
-        md.substring(endIndex + 3)
-      )
-    }
-  }
-  return md
-}
-
-function normalizeLooseListSyntax(md: string): string {
-  const lines = md.split(/\r?\n/)
-  const result: string[] = []
-  let inCodeFence = false
-  let inFrontMatter = false
-
-  for (let i = 0; i < lines.length; i++) {
-    const rawLine = lines[i]
-    const trimmed = rawLine.trim()
-
-    if (/^```\s*.*$/.test(trimmed)) {
-      inCodeFence = !inCodeFence
-      result.push(rawLine)
-      continue
-    }
-
-    if (trimmed.startsWith('<div class="front-matter">')) {
-      inFrontMatter = true
-    }
-
-    let line = rawLine
-    if (!inCodeFence && !inFrontMatter) {
-      line = line
-        .replace(/^(\s*[-*+])(?![-*+\s])(\S.*)$/, '$1 $2')
-        .replace(/^(\s*\d+\.)(?!\s)(\S.*)$/, '$1 $2')
-    }
-
-    result.push(line)
-
-    if (trimmed.endsWith('</div>')) {
-      inFrontMatter = false
-    }
-  }
-
-  return result.join('\n')
-}
-
-interface ListContext {
-  indent: number
-  ordered: boolean
-  itemOpen: boolean
-}
-
-function isHorizontalRule(line: string): boolean {
-  const trimmed = line ? line.trim() : ''
-  if (!trimmed) return false
-  return /^(?:-{3,}|\*{3,}|_{3,}|(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$/.test(trimmed)
-}
-
-function isTableRow(line: string): boolean {
-  const trimmed = line.trim()
-  return (
-    trimmed.startsWith('|') &&
-    trimmed.endsWith('|') &&
-    (trimmed.substring(1, trimmed.length - 1).includes('|') || trimmed.trim().length > 2)
-  )
-}
-
-function isTableAlignmentLine(line: string): boolean {
-  const trimmed = line.trim()
-  if (!trimmed.startsWith('|')) return false
-  const parts = trimmed.split('|')
-  for (const part of parts) {
-    const p = part.trim()
-    if (p && !/^[:-]+$/.test(p)) return false
-  }
-  return true
-}
-
-function renderTable(rows: string[][], align: string[] | null, changedRows: boolean[]): string {
-  if (rows.length === 0) return ''
-  let sb = '<table>\n'
-  if (rows.length > 0) {
-    const isHeadChanged = changedRows.length > 0 && changedRows[0]
-    sb += `<thead>\n<tr${isHeadChanged ? ' class="md-change-line"' : ''}>`
-    const header = rows[0]
-    for (let i = 0; i < header.length; i++) {
-      const cellAlign = align && i < align.length ? align[i] : 'left'
-      sb += `<th align="${cellAlign}">${processInline(header[i])}</th>`
-    }
-    sb += '</tr>\n</thead>\n'
-  }
-  if (rows.length > 1) {
-    sb += '<tbody>\n'
-    for (let i = 1; i < rows.length; i++) {
-      const isRowChanged = i < changedRows.length && changedRows[i]
-      sb += `<tr${isRowChanged ? ' class="md-change-line"' : ''}>`
-      for (let j = 0; j < rows[i].length; j++) {
-        const cellAlign = align && j < align.length ? align[j] : 'left'
-        sb += `<td align="${cellAlign}">${processInline(rows[i][j])}</td>`
-      }
-      sb += '</tr>\n'
-    }
-    sb += '</tbody>\n'
-  }
-  sb += '</table>\n'
-  return sb
-}
-
-function processBlockquote(content: string): string {
-  if (!content || !content.trim()) return ''
-  const lines = content.split('\n').filter((l) => l.trim())
-  if (lines.length === 0) return ''
-
-  // Check for GitHub Alerts: > [!NOTE], > [!TIP], > [!IMPORTANT], > [!WARNING], > [!CAUTION]
-  const firstLine = lines[0].trim()
-  const alertMatch = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]/i.exec(firstLine)
-  if (alertMatch) {
-    const type = alertMatch[1].toLowerCase()
-    const titleMap: Record<string, { title: string; icon: string }> = {
-      note: {
-        title: 'Note',
-        icon: '<svg class="octicon" viewBox="0 0 16 16" width="16" height="16" fill="currentColor"><path d="M0 8a8 8 0 1 1 16 0A8 8 0 0 1 0 8Zm8-6.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13ZM6.5 7.75A.75.75 0 0 1 7.25 7h1a.75.75 0 0 1 .75.75v2.75h.25a.75.75 0 0 1 0 1.5h-2a.75.75 0 0 1 0-1.5h.25v-2h-.25a.75.75 0 0 1-.75-.75ZM8 6a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"></path></svg>',
-      },
-      tip: {
-        title: 'Tip',
-        icon: '<svg class="octicon" viewBox="0 0 16 16" width="16" height="16" fill="currentColor"><path d="M8 1.5c-2.363 0-4 1.69-4 3.75 0 .984.424 1.625.984 2.304l.214.253c.223.264.47.556.673.848.284.411.537.896.621 1.49a.75.75 0 0 1-1.484.211c-.04-.282-.163-.547-.37-.847a8.456 8.456 0 0 0-.542-.68c-.09-.1-.18-.2-.26-.297C3.12 7.75 2.5 6.781 2.5 5.25 2.5 2.31 4.97 0 8 0s5.5 2.31 5.5 5.25c0 1.531-.62 2.5-1.336 3.282-.08.097-.17.197-.26.297-.162.18-.344.38-.542.68-.207.3-.33.565-.37.847a.75.75 0 0 1-1.485-.212c.084-.593.337-1.078.621-1.489.203-.292.45-.584.673-.848.075-.088.147-.173.213-.253.561-.679.985-1.32.985-2.304 0-2.06-1.637-3.75-4-3.75ZM5.75 12h4.5a.75.75 0 0 1 0 1.5h-4.5a.75.75 0 0 1 0-1.5Zm1 3h2.5a.75.75 0 0 1 0 1.5h-2.5a.75.75 0 0 1 0-1.5Z"></path></svg>',
-      },
-      important: {
-        title: 'Important',
-        icon: '<svg class="octicon" viewBox="0 0 16 16" width="16" height="16" fill="currentColor"><path d="M0 1.75C0 .784.784 0 1.75 0h12.5C15.216 0 16 .784 16 1.75v9.5A1.75 1.75 0 0 1 14.25 13H8.06l-2.573 2.573A1.458 1.458 0 0 1 3 14.543V13H1.75A1.75 1.75 0 0 1 0 11.25Zm1.75-.25a.25.25 0 0 0-.25.25v9.5c0 .138.112.25.25.25h2a.75.75 0 0 1 .75.75v2.19l2.72-2.72a.749.749 0 0 1 .53-.22h6.5a.25.25 0 0 0 .25-.25v-9.5a.25.25 0 0 0-.25-.25Zm7 2.25v2.5a.75.75 0 0 1-1.5 0v-2.5a.75.75 0 0 1 1.5 0ZM9 9a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z"></path></svg>',
-      },
-      warning: {
-        title: 'Warning',
-        icon: '<svg class="octicon" viewBox="0 0 16 16" width="16" height="16" fill="currentColor"><path d="M6.457 1.047c.659-1.234 2.427-1.234 3.086 0l6.082 11.378A1.75 1.75 0 0 1 14.082 15H1.918a1.75 1.75 0 0 1-1.543-2.575Zm1.763.707a.25.25 0 0 0-.44 0L1.698 13.132a.25.25 0 0 0 .22.368h12.164a.25.25 0 0 0 .22-.368Zm.53 3.996v2.5a.75.75 0 0 1-1.5 0v-2.5a.75.75 0 0 1 1.5 0ZM9 11a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z"></path></svg>',
-      },
-      caution: {
-        title: 'Caution',
-        icon: '<svg class="octicon" viewBox="0 0 16 16" width="16" height="16" fill="currentColor"><path d="M4.47.22A.749.749 0 0 1 5 0h6c.199 0 .389.079.53.22l4.25 4.25c.141.14.22.331.22.53v6a.749.749 0 0 1-.22.53l-4.25 4.25A.749.749 0 0 1 11 16H5a.749.749 0 0 1-.53-.22L.22 11.53A.749.749 0 0 1 0 11V5c0-.199.079-.389.22-.53Zm.84 1.28L1.5 5.31v5.38l3.81 3.81h5.38l3.81-3.81V5.31L10.69 1.5ZM8 4a.75.75 0 0 1 .75.75v3.5a.75.75 0 0 1-1.5 0v-3.5A.75.75 0 0 1 8 4Zm0 8a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"></path></svg>',
-      },
-    }
-    const alertInfo = titleMap[type] || {
-      title: type.toUpperCase(),
-      icon: '<svg class="octicon" viewBox="0 0 16 16" width="16" height="16" fill="currentColor"><path d="M0 8a8 8 0 1 1 16 0A8 8 0 0 1 0 8Zm8-6.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13ZM6.5 7.75A.75.75 0 0 1 7.25 7h1a.75.75 0 0 1 .75.75v2.75h.25a.75.75 0 0 1 0 1.5h-2a.75.75 0 0 1 0-1.5h.25v-2h-.25a.75.75 0 0 1-.75-.75ZM8 6a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"></path></svg>',
-    }
-    let bodyHtml = ''
-    for (let i = 1; i < lines.length; i++) {
-      bodyHtml += `<p>${processInline(lines[i])}</p>\n`
-    }
-    return (
-      `<div class="md-alert md-alert-${type}">` +
-      `<div class="md-alert-title"><span class="md-alert-icon">${alertInfo.icon}</span> ${alertInfo.title}</div>` +
-      bodyHtml +
-      `</div>\n`
-    )
-  }
-
-  let result = '<blockquote>\n'
-  for (const line of lines) {
-    result += `<p>${processInline(line)}</p>\n`
-  }
-  result += '</blockquote>\n'
-  return result
-}
-
-function getIndentWidth(text: string): number {
-  let indent = 0
-  for (let i = 0; i < text.length; i++) {
-    const ch = text.charAt(i)
-    if (ch === ' ') indent++
-    else if (ch === '\t') indent += 4
-    else break
-  }
-  return indent
-}
-
-export function convertMarkdownToHtml(rawMd: string): string {
-  const md = normalizeLooseListSyntax(handleFrontMatter(rawMd))
-  let html = ''
-  const lines = md.split(/\r?\n/)
-  let inCodeBlock = false
-  let inBlockquote = false
-  let pendingListBreak = false
-  let blockquoteContent = ''
-  const listStack: ListContext[] = []
-  const tableBuffer: string[][] = []
-  const tableChanged: boolean[] = []
-  let tableAlign: string[] | null = null
-  let inTable = false
-
-  const codeBlockPattern = /^\s*```\s*(.*?)\s*$/
-  const unorderedListPattern = /^(\s*)([-*+])(?:\s+(.*)|((?![-*+])\S.*))$/
-  const orderedListPattern = /^(\s*)(\d+)\.\s+(.*)$/
-  const taskListPattern = /^(\s*)([-*+])\s*\[([ xX])\]\s+(.*)$/
-  const headingPattern = /^\s*(#{1,6})\s+(.+?)\s*$/
-  const blockquotePattern = /^>\s*(.*)$/
-
-  const anchorCounts = new Map<string, number>()
-
-  const openList = (indent: number, ordered: boolean) => {
-    html += ordered ? '<ol>\n' : '<ul>\n'
-    listStack.push({ indent, ordered, itemOpen: false })
-  }
-
-  const closeTopList = () => {
-    if (listStack.length === 0) return
-    const ctx = listStack.pop()!
-    if (ctx.itemOpen) {
-      html += '</li>\n'
-    }
-    html += ctx.ordered ? '</ol>\n' : '</ul>\n'
-  }
-
-  const closeAllLists = () => {
-    while (listStack.length > 0) {
-      closeTopList()
-    }
-  }
-
-  const closeOpenListItem = () => {
-    const current = listStack[listStack.length - 1]
-    if (current && current.itemOpen) {
-      html += '</li>\n'
-      current.itemOpen = false
-    }
-  }
-
-  const ensureListContext = (indent: number, ordered: boolean) => {
-    while (listStack.length > 0 && indent < listStack[listStack.length - 1].indent) {
-      closeTopList()
-    }
-    if (listStack.length > 0 && indent === listStack[listStack.length - 1].indent) {
-      if (listStack[listStack.length - 1].ordered !== ordered) {
-        closeTopList()
-      } else {
-        closeOpenListItem()
-      }
-    }
-    if (listStack.length === 0 || indent > listStack[listStack.length - 1].indent) {
-      openList(indent, ordered)
-    }
-  }
-
-  const appendListItem = (content: string, changed: boolean, taskItem: boolean, checked: boolean) => {
-    html += '<li'
-    if (taskItem) {
-      html += ` class="task-list-item${changed ? ' md-change-line' : ''}">`
-      html += `<input type="checkbox" ${checked ? 'checked ' : ''}disabled>`
-    } else if (changed) {
-      html += ' class="md-change-line">'
-    } else {
-      html += '>'
-    }
-    html += content
-    const current = listStack[listStack.length - 1]
-    if (current) {
-      current.itemOpen = true
-    }
-  }
-
-  for (let i = 0; i < lines.length; i++) {
-    const rawLine = lines[i]
-    const changed = isChangeMarked(rawLine)
-    const line = stripChangeMarker(rawLine)
-
-    if (line.startsWith('<table>')) {
-      html += line + '\n'
-      continue
-    }
-
-    const codeBlockMatch = codeBlockPattern.exec(line)
-    if (codeBlockMatch) {
-      closeOpenListItem()
-      if (inTable) {
-        html += renderTable(tableBuffer, tableAlign, tableChanged)
-        tableBuffer.length = 0
-        tableChanged.length = 0
-        inTable = false
-      }
-      if (!inCodeBlock) {
-        closeAllLists()
-        if (inBlockquote) {
-          html += processBlockquote(blockquoteContent)
-          blockquoteContent = ''
-          inBlockquote = false
-        }
-        const lang = (codeBlockMatch[1] || '').trim()
-        html += `<pre${changeClass(changed)}><code class="language-${lang}">`
-        inCodeBlock = true
-      } else {
-        html += '</code></pre>\n'
-        inCodeBlock = false
-      }
-      continue
-    }
-
-    if (inCodeBlock) {
-      html += escapeHtml(line) + '\n'
-      continue
-    }
-
-    const isTableAlignRow = isTableAlignmentLine(line)
-    if (isTableRow(line) && !isTableAlignRow) {
-      closeOpenListItem()
-      closeAllLists()
-      if (!inTable) {
-        inTable = true
-        tableBuffer.length = 0
-      }
-      const rawCells = line.split('|')
-      const cellList: string[] = []
-      for (const c of rawCells) {
-        const t = c.trim()
-        if (t || cellList.length > 0) cellList.push(t)
-      }
-      if (cellList.length > 0) {
-        tableBuffer.push(cellList)
-        tableChanged.push(changed)
-      }
-      continue
-    }
-
-    if (isTableAlignRow && inTable) {
-      const parts = line.split('|')
-      tableAlign = parts.map((p) => {
-        const t = p.trim()
-        if (t.startsWith(':') && t.endsWith(':')) return 'center'
-        if (t.endsWith(':')) return 'right'
-        return 'left'
-      })
-      continue
-    }
-
-    if (!line.startsWith('|') && inTable) {
-      html += renderTable(tableBuffer, tableAlign, tableChanged)
-      tableBuffer.length = 0
-      tableChanged.length = 0
-      inTable = false
-    }
-
-    if (isHorizontalRule(line)) {
-      closeOpenListItem()
-      closeAllLists()
-      if (inBlockquote) {
-        html += processBlockquote(blockquoteContent)
-        blockquoteContent = ''
-        inBlockquote = false
-      }
-      html += `<hr${changeClass(changed)}>\n`
-      continue
-    }
-
-    const blockquoteMatch = blockquotePattern.exec(line)
-    if (blockquoteMatch) {
-      closeOpenListItem()
-      closeAllLists()
-      if (!inBlockquote) inBlockquote = true
-      blockquoteContent += blockquoteMatch[1] + '\n'
-      continue
-    } else if (inBlockquote && line.trim()) {
-      html += processBlockquote(blockquoteContent)
-      blockquoteContent = ''
-      inBlockquote = false
-    }
-
-    const taskMatch = taskListPattern.exec(line)
-    if (taskMatch) {
-      const indent = getIndentWidth(taskMatch[1])
-      ensureListContext(indent, false)
-      appendListItem(processInline(taskMatch[4]), changed, true, taskMatch[3].toLowerCase() === 'x')
-      pendingListBreak = false
-      continue
-    }
-
-    const unorderedMatch = unorderedListPattern.exec(line)
-    if (unorderedMatch) {
-      const indent = getIndentWidth(unorderedMatch[1])
-      const content = unorderedMatch[3] !== undefined ? unorderedMatch[3] : unorderedMatch[4]
-      ensureListContext(indent, false)
-      appendListItem(processInline((content || '').trim()), changed, false, false)
-      pendingListBreak = false
-      continue
-    }
-
-    const orderedMatch = orderedListPattern.exec(line)
-    if (orderedMatch) {
-      const indent = getIndentWidth(orderedMatch[1])
-      ensureListContext(indent, true)
-      appendListItem(processInline((orderedMatch[3] || '').trim()), changed, false, false)
-      pendingListBreak = false
-      continue
-    }
-
-    if (listStack.length > 0 && listStack[listStack.length - 1].itemOpen && line.trim() && !pendingListBreak) {
-      html += '<br>' + processInline(line.trim())
-      pendingListBreak = false
-      continue
-    }
-
-    const headingMatch = headingPattern.exec(line)
-    if (headingMatch) {
-      closeOpenListItem()
-      closeAllLists()
-      if (inBlockquote) {
-        html += processBlockquote(blockquoteContent)
-        blockquoteContent = ''
-        inBlockquote = false
-      }
-      if (inTable) {
-        html += renderTable(tableBuffer, tableAlign, tableChanged)
-        tableBuffer.length = 0
-        tableChanged.length = 0
-        inTable = false
-      }
-      const level = headingMatch[1].length
-      const headingText = headingMatch[2]
-      const anchorId = generateUniqueAnchorId(headingText, anchorCounts)
-      html += `<h${level}${changed ? ' class="md-change-line"' : ''} id="${anchorId}">${processInline(headingText)}</h${level}>\n`
-      continue
-    }
-
-    if (!line.trim()) {
-      if (listStack.length > 0) {
-        closeOpenListItem()
-        pendingListBreak = true
-        continue
-      }
-      if (inBlockquote) {
-        html += processBlockquote(blockquoteContent)
-        blockquoteContent = ''
-        inBlockquote = false
-      }
-      if (inTable) {
-        html += renderTable(tableBuffer, tableAlign, tableChanged)
-        tableBuffer.length = 0
-        tableChanged.length = 0
-        inTable = false
-      }
-      html += '<br>\n'
-    } else {
-      if (pendingListBreak) {
-        closeAllLists()
-        pendingListBreak = false
-      }
-      closeOpenListItem()
-      closeAllLists()
-      if (inBlockquote) {
-        html += processBlockquote(blockquoteContent)
-        blockquoteContent = ''
-        inBlockquote = false
-      }
-      if (inTable) {
-        html += renderTable(tableBuffer, tableAlign, tableChanged)
-        tableBuffer.length = 0
-        tableChanged.length = 0
-        inTable = false
-      }
-      html += `<p${changeClass(changed)}>${processInline(line)}</p>\n`
-    }
-  }
-
-  closeOpenListItem()
-  if (inTable && tableBuffer.length > 0) {
-    html += renderTable(tableBuffer, tableAlign, tableChanged)
-  }
-  closeAllLists()
-  if (inBlockquote) {
-    html += processBlockquote(blockquoteContent)
-  }
-
-  return html
-}
-
-export function extractTableOfContents(md: string): TocItem[] {
-  const toc: TocItem[] = []
-  const anchorCounts = new Map<string, number>()
-  const lines = md.split(/\r?\n/)
-
-  for (const line of lines) {
-    const match = HEADING_REGEX.exec(line)
-    if (match) {
-      const level = match[1].length
-      const text = stripChangeMarker(match[2]).trim()
-      const id = generateUniqueAnchorId(text, anchorCounts)
-      toc.push({ level, text, id })
-    }
-  }
-  return toc
-}
-
-export function renderTocHtml(toc: TocItem[]): string {
-  if (!toc || toc.length === 0) {
-    return '<div class="toc-empty">暂无标题目录</div>'
-  }
-  let html = '<div class="toc-header"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right:6px; vertical-align:-2px;"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>目录</div><div class="toc-list">'
-  let currentLevel = 0
-
-  for (const heading of toc) {
-    const level = heading.level
-    const text = heading.text
-    const id = heading.id
-
-    let circleClass = ''
-    if (level === 1) circleClass = ' toc-circle-h1'
-    else if (level === 2) circleClass = ' toc-circle-h2'
-    else if (level === 3) circleClass = ' toc-circle-h3'
-
-    if (level > currentLevel) {
-      for (let i = currentLevel; i < level; i++) {
-        html += '<div class="toc-item-container">'
-      }
-    } else if (level < currentLevel) {
-      for (let i = currentLevel; i > level; i--) {
-        html += '</div>'
-      }
-    }
-
-    html += `<a href="#${id}" class="toc-item toc-level-${level}${circleClass}" data-id="${id}"><span class="toc-toggle-btn"></span><span class="toc-label">${escapeHtml(text)}</span></a>`
-    currentLevel = level
-  }
-
-  for (let i = 0; i < currentLevel; i++) {
-    html += '</div>'
-  }
-  html += '</div>'
-  return html
-}
-
-// ---------------- API Sections Extraction ----------------
-
-function normalizeApiPath(p: string): string {
-  if (!p || !p.trim()) return ''
-  let v = p.trim()
-  // 去除可能包裹的反引号、引号以及 HTML 标签
-  v = v.replace(/^[`"']+|[`"']+$/g, '')
-  v = v.replace(/<[^>]+>/g, '')
-  // 正确还原转义的下划线与实体
-  v = v.replace(/\\_/g, '_').replace(/&#95;/g, '_').replace(/&amp;/g, '&')
-  if (!v.startsWith('/')) v = '/' + v
-  return v.replace(/\/+/g, '/')
-}
-
-function parseTableCells(line: string): string[] {
-  let trimmed = line.trim()
-  if (trimmed.startsWith('|')) trimmed = trimmed.slice(1)
-  if (trimmed.endsWith('|')) trimmed = trimmed.slice(0, -1)
-  return trimmed.split('|').map((c) => c.trim())
-}
-
-function cleanTableRows(rows: string[][]): string[][] {
-  const cleaned: string[][] = []
-  for (const row of rows) {
-    if (row.length === 0) continue
-    let allAlignChars = true
-    for (const cell of row) {
-      const val = cell.trim()
-      if (!val) continue
-      if (!/^[:-]+$/.test(val)) {
-        allAlignChars = false
-        break
-      }
-    }
-    if (!allAlignChars) {
-      cleaned.push(row)
-    }
-  }
-  return cleaned
-}
-
-function readColumnValue(header: string[], row: string[], colName: string, fallbackIdx: number): string {
-  let idx = header.indexOf(colName)
-  if (idx < 0) idx = fallbackIdx
-  return idx >= 0 && idx < row.length ? row[idx].trim() : ''
-}
-
-function parseTableParams(rows: string[][]): ApiParamItem[] {
-  const values: ApiParamItem[] = []
-  if (!rows || rows.length <= 1) return values
-  const header = rows[0]
-  for (let i = 1; i < rows.length; i++) {
-    const row = rows[i]
-    const name = readColumnValue(header, row, '参数名', 0)
-    if (!name) continue
-    values.push({
-      name,
-      required: readColumnValue(header, row, '必选', 1),
-      type: readColumnValue(header, row, '类型', 2),
-      description: readColumnValue(header, row, '说明', 3),
-    })
-  }
-  return values
-}
-
-function extractPathParams(apiPath: string, params: ApiParamItem[]): ApiParamItem[] {
-  const values: ApiParamItem[] = []
-  if (!apiPath) return values
-  const paramsByName = new Map<string, ApiParamItem>()
-  for (const row of params) {
-    if (row.name) paramsByName.set(row.name, row)
-  }
-
-  const re = /\{([^{}]+)\}/g
-  let match: RegExpExecArray | null
-  while ((match = re.exec(apiPath)) !== null) {
-    const key = match[1].trim()
-    const detail = paramsByName.get(key) || {
-      name: key,
-      type: 'string',
-      required: '是',
-      description: '',
-    }
-    values.push({
-      name: key,
-      type: detail.type || 'string',
-      required: detail.required || '是',
-      description: detail.description || '',
-    })
-  }
-  return values
-}
-
-function parseSectionBlock(lines: string[], startIndex: number): { tableRows: string[][]; jsonExample: string } {
-  let tableRows: string[][] = []
-  let jsonExample = ''
-  let inCodeBlock = false
-  let codeLang = ''
-  let codeBuffer: string[] = []
-
-  for (let i = startIndex; i < lines.length; i++) {
-    const line = stripChangeMarker(lines[i])
-    const headingMatch = HEADING_REGEX.exec(line)
-    if (headingMatch && headingMatch[1].length <= 4 && !inCodeBlock) {
-      break
-    }
-
-    const codeMatch = CODE_FENCE_REGEX.exec(line)
-    if (codeMatch) {
-      if (!inCodeBlock) {
-        inCodeBlock = true
-        codeLang = (codeMatch[1] || '').trim().toLowerCase()
-        codeBuffer = []
-      } else {
-        inCodeBlock = false
-        if (codeLang === 'json' && !jsonExample) {
-          jsonExample = codeBuffer.join('\n').trim()
-        }
-      }
-      continue
-    }
-
-    if (inCodeBlock) {
-      codeBuffer.push(line)
-      continue
-    }
-
-    if (line.trim().startsWith('|') && line.trim().endsWith('|')) {
-      tableRows.push(parseTableCells(line))
-    } else if (tableRows.length > 0 && line.trim()) {
-      // End of table
-      break
-    }
-  }
-
-  return {
-    tableRows: cleanTableRows(tableRows),
-    jsonExample,
-  }
-}
-
-export function extractApiSections(md: string): ApiSectionItem[] {
-  const sections: ApiSectionItem[] = []
-  if (!md || !md.trim()) return sections
-
-  const lines = md.split(/\r?\n/)
-  const anchorCounts = new Map<string, number>()
-  let currentH3Text = ''
-  let currentH3Id = ''
-  let currentApiName = ''
-  let currentApiPath = ''
-  let currentApiMethod = ''
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = stripChangeMarker(lines[i])
-
-    const nameMatch = API_NAME_REGEX.exec(line)
-    if (nameMatch) {
-      currentApiName = nameMatch[1].trim()
-    }
-
-    const pathMatch = API_PATH_REGEX.exec(line)
-    if (pathMatch) {
-      currentApiPath = normalizeApiPath(pathMatch[1].trim())
-    }
-
-    const methodMatch = API_METHOD_REGEX.exec(line)
-    if (methodMatch) {
-      currentApiMethod = methodMatch[1].trim().toUpperCase()
-    }
-
-    const headingMatch = HEADING_REGEX.exec(line)
-    if (!headingMatch) continue
-
-    const level = headingMatch[1].length
-    const headingText = stripChangeMarker(headingMatch[2]).trim()
-    const headingId = generateUniqueAnchorId(headingText, anchorCounts)
-
-    if (level <= 2) {
-      currentH3Text = ''
-      currentH3Id = ''
-      currentApiName = ''
-      currentApiPath = ''
-      currentApiMethod = ''
-      continue
-    }
-
-    if (level === 3) {
-      currentH3Text = headingText
-      currentH3Id = headingId
-      currentApiName = ''
-      currentApiPath = ''
-      currentApiMethod = ''
-      continue
-    }
-
-    if (level !== 4) continue
-
-    let sectionType: 'requestParams' | 'requestBody' | null = null
-    if (headingText === '请求参数') {
-      sectionType = 'requestParams'
-    } else if (headingText === '请求体') {
-      sectionType = 'requestBody'
-    }
-    if (!sectionType) continue
-
-    const parsed = parseSectionBlock(lines, i + 1)
-    const params = parseTableParams(parsed.tableRows)
-
-    sections.push({
-      sectionType,
-      headingText,
-      headingId,
-      interfaceTitle: currentApiName || currentH3Text,
-      interfaceHeadingText: currentH3Text,
-      interfaceHeadingId: currentH3Id,
-      path: currentApiPath,
-      method: currentApiMethod,
-      pathParams: extractPathParams(currentApiPath, params),
-      params,
-      bodyExample: sectionType === 'requestBody' ? parsed.jsonExample : '',
-      sourceLine: i + 1,
-    })
-  }
-
-  return sections
 }
 
 // ---------------- Sidebar & Document Builders ----------------
@@ -1328,7 +401,7 @@ function buildTreeHtmlRecursive(node: Record<string, any>, pathStr: string, curr
 }
 
 export function buildTreeHtml(files: string[], currentPath: string, currentScope: string): string {
-  const tree: Record<string, any> = {}
+  const tree: Record<string, any> = Object.create(null)
 
   for (const file of files) {
     const parts = file.split('/')
@@ -1338,7 +411,7 @@ export function buildTreeHtml(files: string[], currentPath: string, currentScope
         current[parts[i]] = file
       } else {
         if (!current[parts[i]] || typeof current[parts[i]] !== 'object') {
-          current[parts[i]] = {}
+          current[parts[i]] = Object.create(null)
         }
         current = current[parts[i]]
       }
@@ -1352,7 +425,7 @@ export function buildTreeHtml(files: string[], currentPath: string, currentScope
   sb += `<div class="sidebar-header"><div class="directory-switcher" id="directory-switcher" data-scope="${escapeHtml(currentScope)}"></div>`
   sb += `<div class="sidebar-header-row">`
   sb += `<span class="sidebar-title"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right:6px; vertical-align:-2px;"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1-2.5-2.5Z"/><path d="M6 6h10"/><path d="M6 10h10"/></svg>Markdown 文件列表</span>`
-  sb += `<div class="sidebar-lan-badge" id="sidebar-lan-badge" title="局域网内网地址: http://${escapeHtml(lanIp)}:${lanPort}/md-view&#10;点击直接复制完整内网访问链接" onclick="copyLanShareUrl()">`
+  sb += `<div class="sidebar-lan-badge" id="sidebar-lan-badge" title="局域网内网地址: http://${escapeHtml(lanIp)}:${lanPort}/md-view&#10;点击直接复制完整内网访问链接" data-ui="copyLanShareUrl">`
   sb += `<svg class="lan-badge-svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="flex-shrink:0;"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>`
   sb += `<span class="lan-label">IP:</span>`
   sb += `<span class="lan-address" id="sidebar-lan-address">${escapeHtml(lanIp)}:${lanPort}</span>`
@@ -1363,6 +436,18 @@ export function buildTreeHtml(files: string[], currentPath: string, currentScope
   sb += buildTreeHtmlRecursive(tree, '', currentPath)
   sb += `</div>`
   return sb
+}
+
+export async function sidebarFor(scope: string, current: string) {
+  const workspace = getWorkspaceConfig()
+  const key = workspace.effectivePath + ':' + scope
+  const previous = sidebarCache.get(key)
+  if (previous && Date.now() - previous.timestamp < SIDEBAR_CACHE_TTL) return buildSidebarData(scope, current)
+  const files = fs.existsSync(workspace.effectivePath)
+    ? await listDocuments(workspace.effectivePath, scope, savedOptions.ignore?.()) : []
+  if (getWorkspaceConfig().revision !== workspace.revision) throw new Error('工作区已切换，请刷新')
+  sidebarCache.set(key, { files, directories: computeDirectoriesFromFiles(files), timestamp: Date.now() })
+  return { ...buildSidebarData(scope, current), cacheHit: false }
 }
 
 export function buildSidebarData(normalizedScope: string, currentPath: string): SidebarData {
@@ -1396,60 +481,80 @@ export function buildSidebarData(normalizedScope: string, currentPath: string): 
   }
 }
 
-export function buildDocumentData(decodedPath: string): DocumentData {
-  let title = 'Markdown 预览'
-  let content = ''
-  let toc = renderTocHtml([])
-  let apiSections: ApiSectionItem[] = []
-  let cacheHit = false
-  let fileLastModified = 0
-  let fileSize = 0
+// Parsing a large document must not stall IPC, configuration or window events.
+// The worker is created only on demand and imports no desktop or network modules.
+let parser: Worker | undefined
+let parseId = 0
+type Parsed = ReturnType<typeof parseMarkdown>
+const pendingParses = new Map<number, { resolve: (value: Parsed) => void; reject: (err: Error) => void }>()
+const engineFile = path.join(_currentDirname.replace(/([/\\])app\.asar([/\\])/, '$1app.asar.unpacked$2'), 'markdown-worker.cjs')
 
-  if (decodedPath && decodedPath.trim()) {
-    const fullPath = resolveMarkdownPath(decodedPath)
-    if (!fullPath || !fs.existsSync(fullPath)) {
-      throw new Error(`Markdown 文件不存在: ${decodedPath}`)
+function parseLarge(text: string) {
+  if (pendingParses.size >= 12) fail('BUSY', '正在解析其他文档，请稍后重试')
+  if (!parser) {
+    const worker = new Worker(engineFile)
+    parser = worker
+    worker.on('message', ({ id, data, error }) => {
+      const job = pendingParses.get(id)
+      pendingParses.delete(id)
+      if (error) job?.reject(new Error(error))
+      else job?.resolve(data)
+    })
+    const lost = () => {
+      if (worker !== parser) return
+      parser = undefined
+      for (const job of pendingParses.values()) job.reject(new Error('解析进程已退出，请重试'))
+      pendingParses.clear()
     }
-    const stat = fs.statSync(fullPath)
-    fileLastModified = stat.mtimeMs
-    fileSize = stat.size
+    worker.on('error', lost)
+    worker.on('exit', lost)
+    worker.unref()
+  }
+  const id = ++parseId
+  return new Promise<Parsed>((resolve, reject) => {
+    pendingParses.set(id, { resolve, reject })
+    parser!.postMessage({ id, text })
+  })
+}
 
-    const cached = documentCache.get(fullPath)
-    if (cached && cached.mtime === fileLastModified && cached.size === fileSize) {
-      title = cached.title
-      content = cached.content
-      toc = cached.toc
-      apiSections = cached.apiSections
-      cacheHit = true
-    } else {
-      const markdown = fs.readFileSync(fullPath, 'utf-8')
-      title = escapeHtml(decodedPath)
-      content = convertMarkdownToHtml(markdown)
-      toc = renderTocHtml(extractTableOfContents(markdown))
-      apiSections = extractApiSections(markdown)
+const building = new Map<string, Promise<DocumentData>>()
+function fileStamp(file: string) {
+  const st = fs.statSync(file, { bigint: true })
+  return [st.ino, st.size, st.ctimeNs, st.mtimeNs].join(':')
+}
 
-      documentCache.set(fullPath, {
-        title,
-        content,
-        toc,
-        apiSections,
-        mtime: fileLastModified,
-        size: fileSize,
-      })
+export async function buildDocumentData(decodedPath: string): Promise<DocumentData> {
+  if (!decodedPath) return {
+    title: 'Markdown 预览', content: '', toc: renderTocHtml([]), apiSections: [],
+    path: '', cacheHit: false, fileLastModified: 0, fileSize: 0,
+  }
+  const root = getEffectiveWorkspaceBase()
+  const file = safePath(root, decodedPath, 'file')
+  const stamp = fileStamp(file)
+  const cached = documentCache.get(file)
+  if (cached?.stamp === stamp) return { ...cached.data, cacheHit: true }
+  const key = file + ':' + stamp
+  const inFlight = building.get(key)
+  if (inFlight) return inFlight
+  const task = readDocument(root, decodedPath).then(async doc => {
+    const big = doc.size > 64 * 1024 && fs.existsSync(engineFile)
+    const parsed = big ? await parseLarge(doc.content) : parseMarkdown(doc.content)
+    if (getEffectiveWorkspaceBase() !== root || stamp !== fileStamp(file)) {
+      fail('CONFLICT', '工作区或文档已改变，请重新读取')
     }
-  }
-
-  return {
-    title,
-    content,
-    toc,
-    apiSections,
-    apiSectionsVersion: 1,
-    path: decodedPath,
-    cacheHit,
-    fileLastModified,
-    fileSize,
-  }
+    const data: DocumentData = {
+      ...parsed, title: escapeHtml(decodedPath), path: doc.path, revision: doc.revision,
+      fileLastModified: doc.lastModified, fileSize: doc.size, apiSectionsVersion: 1,
+      engine: big ? 'worker' : 'inline', cacheHit: false,
+    }
+    if (doc.size < 2 * 1024 * 1024) {
+      if (documentCache.size >= 64) documentCache.delete(documentCache.keys().next().value!)
+      documentCache.set(file, { data, stamp })
+    }
+    return data
+  }).finally(() => building.delete(key))
+  building.set(key, task)
+  return task
 }
 
 // ---------------- Resource File Resolver ----------------
@@ -1482,58 +587,79 @@ function loadTemplateHtml(): string {
   return '<!DOCTYPE html><html><body><h1>Template Error: md-preview.html not found</h1></body></html>'
 }
 
-function loadSearchJs(): string {
-  const filePath =
-    findResourceFile('resources/static/md-search.js') ||
-    findResourceFile('static/md-search.js')
-  if (filePath && fs.existsSync(filePath)) {
-    return fs.readFileSync(filePath, 'utf-8')
+const asset = /^(?:base|workbench|preferences)\.css$|^(?:reader|md-search|native|chrome|preferences|view-actions)\.js$|^preferences\.json$/
+const assetCache = new Map<string, Buffer>()
+function serveStatic(name: string, res: http.ServerResponse) {
+  const bundled = name === 'highlight.js' || name === 'highlight.css'
+  if (!asset.test(name) && !bundled && name !== 'icon.png') return false
+  const type: Record<string, string> = { '.png': 'image/png', '.js': 'application/javascript', '.css': 'text/css', '.json': 'application/json' }
+  let content = assetCache.get(name)
+  if (!content) {
+    const file = bundled ? path.join(_currentDirname, name)
+      : findResourceFile(name === 'icon.png' ? 'resources/icon.png' : 'resources/static/' + name)
+    if (!file || !fs.existsSync(file)) return false
+    content = fs.readFileSync(file)
+    if (name === 'icon.png') {
+      // The Windows icon already contains a lossless 64px PNG. Reuse it instead
+      // of transferring the megabyte-size source image to every browser.
+      const icoPath = findResourceFile('resources/icon.ico')
+      if (icoPath) {
+        const ico = fs.readFileSync(icoPath)
+        for (let p = 6; p < 6 + ico.readUInt16LE(4) * 16; p += 16) {
+          if (ico[p] !== 64) continue
+          const offset = ico.readUInt32LE(p + 12)
+          if (ico.readUInt32BE(offset) === 0x89504e47) content = ico.subarray(offset, offset + ico.readUInt32LE(p + 8))
+          break
+        }
+      }
+    }
+    assetCache.set(name, content)
   }
-  return '// md-search.js not found'
+  res.writeHead(200, { 'Content-Type': type[path.extname(name)], 'Cache-Control': 'no-cache' })
+  res.end(content)
+  return true
 }
 
 // ---------------- HTTP Server Implementation ----------------
 
 export interface ServerOptions {
   port?: number
-  onDirectoryPick?: () => Promise<string | null>
-  onMinimize?: () => void
-  onMaximize?: () => boolean
-  onClose?: (action?: 'minimize-to-tray' | 'exit', remember?: boolean) => void
-  getClosePreference?: () => string | null
-  isMaximized?: () => boolean
-  onNewWindow?: (path?: string) => void
-  onRestart?: () => void
+  bus?: NativeBus
+  revision?: (effectivePath: string) => string
+  ignore?: () => string[]
 }
 
 let runningServer: http.Server | null = null
 let startingServer: Promise<http.Server> | null = null
 let currentPort = 0
+export const serverPort = () => currentPort
 let serverStartTime = 0
 let savedOptions: ServerOptions = {}
-let isLanSharingState = true
+let sharedWorkspace: string | undefined
 
 /**
  * 检查远程请求地址是否为本地环回 (127.0.0.1 / localhost / ::1)
  */
 export function isLocalIp(remoteAddress: string | undefined): boolean {
-  if (!remoteAddress) return true
-  const cleanIp = remoteAddress.replace(/^.*:/, '')
-  return cleanIp === '127.0.0.1' || cleanIp === 'localhost' || remoteAddress === '::1'
+  return remoteAddress === '127.0.0.1' || remoteAddress === '::1' || remoteAddress === '::ffff:127.0.0.1'
 }
 
 /**
  * 检查内网共享服务是否允许外部局域网访问
  */
 export function isLanSharingEnabled(): boolean {
-  return isLanSharingState
+  if (!sharedWorkspace) return false
+  const current = getWorkspaceConfig()
+  if (current.fallbackToDesktop || current.effectivePath !== sharedWorkspace) sharedWorkspace = undefined
+  return !!sharedWorkspace
 }
 
 /**
  * 设置内网局域网共享开关
  */
 export function setLanSharing(enabled: boolean): void {
-  isLanSharingState = Boolean(enabled)
+  const current = getWorkspaceConfig()
+  sharedWorkspace = enabled && current.exists ? current.effectivePath : undefined
 }
 
 /**
@@ -1548,12 +674,13 @@ export function isHttpServerRunning(): boolean {
  */
 export function getServerStatus(): ServerStatus {
   const serverRunning = isHttpServerRunning()
-  const running = serverRunning && isLanSharingState
+  const lanSharing = isLanSharingEnabled()
+  const running = serverRunning && lanSharing
   const port = currentPort
   const lanIp = getLanIpAddress()
   return {
     running,
-    lanSharing: isLanSharingState,
+    lanSharing,
     port,
     lanIp,
     lanUrl: port ? `http://${lanIp}:${port}/md-view` : '',
@@ -1570,10 +697,23 @@ export function setServerOptions(options: ServerOptions): void {
   savedOptions = { ...savedOptions, ...options }
 }
 
+// Windows may allow a wildcard bind even if another process owns the
+// more specific loopback route that BrowserWindow will actually visit.
+function occupiedOnLoopback(port: number) {
+  return new Promise<boolean>(resolve => {
+    const probe = createConnection({ host: '127.0.0.1', port })
+    const done = (occupied: boolean) => { probe.destroy(); resolve(occupied) }
+    probe.once('connect', () => done(true))
+    probe.once('error', () => done(false))
+    probe.setTimeout(40, () => done(false))
+  })
+}
+
 async function listenOnAvailablePort(server: http.Server, preferredPort: number): Promise<void> {
   const lastPort = Math.min(preferredPort + SERVER_PORT_ATTEMPTS - 1, 65535)
   for (let port = preferredPort; ; port = port < lastPort ? port + 1 : 0) {
     try {
+      if (port && await occupiedOnLoopback(port)) continue
       server.listen(port, '0.0.0.0')
       await once(server, 'listening')
       return
@@ -1599,18 +739,19 @@ export function startHttpServer(options: ServerOptions = {}): Promise<http.Serve
 
   const start = async () => {
     const server = http.createServer(async (req, res) => {
-      // CORS Headers
-      res.setHeader('Access-Control-Allow-Origin', '*')
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS, HEAD')
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With')
-
-      if (req.method === 'OPTIONS') {
-        res.writeHead(200)
-        res.end()
+      res.setHeader('X-Content-Type-Options', 'nosniff')
+      res.setHeader('Referrer-Policy', 'no-referrer')
+      res.setHeader('X-Frame-Options', 'DENY')
+      res.setHeader('Cache-Control', 'no-store')
+      const local = isLocalIp(req.socket.remoteAddress)
+      const host = req.headers.host || ''
+      if ((local && !['localhost:' + currentPort, '127.0.0.1:' + currentPort, '[::1]:' + currentPort].includes(host))
+          || (req.headers.origin && req.headers.origin !== 'http://' + host)
+          || !req.url?.startsWith('/') || req.url.startsWith('//')) {
+        res.writeHead(403).end()
         return
       }
-
-      const parsedUrl = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`)
+      const parsedUrl = new URL('http://127.0.0.1' + req.url)
       const pathname = parsedUrl.pathname || '/'
       const query: Record<string, string> = {}
       parsedUrl.searchParams.forEach((val, key) => {
@@ -1632,37 +773,22 @@ export function startHttpServer(options: ServerOptions = {}): Promise<http.Serve
         res.end(textContent)
       }
 
-      const parseBodyJson = (): Promise<any> => {
-        return new Promise((resolve, reject) => {
-          let body = ''
-          req.on('data', (chunk) => {
-            body += chunk
-            if (body.length > 50 * 1024 * 1024) {
-              // 50MB limit
-              reject(new Error('Payload too large'))
-            }
-          })
-          req.on('end', () => {
-            if (!body.trim()) {
-              resolve({})
-              return
-            }
-            try {
-              resolve(JSON.parse(body))
-            } catch (err) {
-              resolve({ rawBody: body })
-            }
-          })
-          req.on('error', reject)
-        })
-      }
-
       try {
-        const clientIp = req.socket.remoteAddress
-        const isLocal = isLocalIp(clientIp)
-
+        const isLocal = local
+        if (pathname.startsWith('/api/native/') || pathname === '/api/md/save-content') {
+          if (!local || !savedOptions.bus) return sendJson(403, { success: false, message: '仅限本机授权客户端' })
+          await agentRequest(savedOptions.bus, req, res, parsedUrl)
+          return
+        }
+        // A browser (including loopback) is a reader, never a desktop administrator.
+        if (req.method !== 'GET' && req.method !== 'HEAD') {
+          return sendJson(403, { success: false, message: '请使用桌面端或已授权的原生接口' })
+        }
+        const publicWorkspace = (workspace: WorkspaceConfig): WorkspaceConfig => local ? workspace : {
+          ...workspace, effectivePath: '', configuredPath: '', supportsDirectoryPicker: false, revision: undefined,
+        }
         // 局域网访问控制：若关闭了内网共享且请求来自外部非本机 IP
-        if (!isLanSharingState && !isLocal) {
+        if (!isLocal && !isLanSharingEnabled()) {
           if (pathname === '/api/health') {
             sendJson(200, {
               status: 'ok',
@@ -1718,86 +844,27 @@ export function startHttpServer(options: ServerOptions = {}): Promise<http.Serve
         // 1. Root / Page Routes
         if (pathname === '/' || pathname === '/md-view') {
           const html = loadTemplateHtml()
+          res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: http:; connect-src 'self' https: http:; object-src 'none'; frame-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
           sendHtml(200, html)
           return
         }
 
-        // 2. Static Scripts
-        if (pathname === '/md-search.js' || pathname === '/static/md-search.js') {
-          const script = loadSearchJs()
-          res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' })
-          res.end(script)
+        if (pathname.startsWith('/static/') || pathname === '/md-search.js') {
+          if (!serveStatic(pathname === '/md-search.js' ? 'md-search.js' : pathname.slice(8), res)) sendText(404, 'Not found')
           return
         }
 
-        // 3. Workspace Config API
         if (pathname === '/api/md/workspace-config') {
-          if (req.method === 'GET') {
-            sendJson(200, getWorkspaceConfig())
-            return
-          }
-          if (req.method === 'POST') {
-            if (!isLocalIp(clientIp)) {
-              sendJson(403, { success: false, message: '权限不足：仅本机管理员可修改工作区路径' })
-              return
-            }
-            const body = await parseBodyJson()
-            const workspacePath = String(body.path || '').trim()
-            const directory = normalizeAbsoluteDirectory(workspacePath)
-            if (!directory) {
-              sendJson(400, { success: false, message: '目录不存在或不是有效文件夹' })
-              return
-            }
-            saveWorkspacePath(directory)
-            clearAllCache()
-            sendJson(200, { success: true, message: '工作目录已更新', config: getWorkspaceConfig() })
-            return
-          }
-        }
-
-        // 4. Directory Picker API
-        if (pathname === '/api/md/workspace-config/pick-directory' && req.method === 'POST') {
-          if (!isLocalIp(clientIp)) {
-            sendJson(403, { success: false, message: '权限不足：仅本机管理员可调起目录选择器' })
-            return
-          }
-          const picker = savedOptions.onDirectoryPick || options.onDirectoryPick
-          if (picker) {
-            try {
-              const selected = await picker()
-              if (!selected) {
-                sendJson(200, { success: false, cancelled: true, config: getWorkspaceConfig() })
-                return
-              }
-              const directory = normalizeAbsoluteDirectory(selected)
-              if (!directory) {
-                sendJson(400, { success: false, message: '所选目录无效' })
-                return
-              }
-              saveWorkspacePath(directory)
-              clearAllCache()
-              sendJson(200, { success: true, config: getWorkspaceConfig() })
-              return
-            } catch (err: any) {
-              sendJson(500, { success: false, message: err.message || '选择工作目录失败' })
-              return
-            }
-          } else {
-            sendJson(200, {
-              success: false,
-              unsupported: true,
-              message: '当前运行环境不支持弹出目录选择框',
-              config: getWorkspaceConfig(),
-            })
-            return
-          }
+          sendJson(200, publicWorkspace(getWorkspaceConfig()))
+          return
         }
 
         // 5. Sidebar Data API
         if (pathname === '/api/md/sidebar-data') {
           const scope = normalizeRelativePath(query.scope as string)
           const currentPath = normalizeRelativePath(query.currentPath as string)
-          const data = buildSidebarData(scope, currentPath)
+          const data = await sidebarFor(scope, currentPath)
+          data.workspaceConfig = publicWorkspace(data.workspaceConfig)
           sendJson(200, data)
           return
         }
@@ -1815,7 +882,7 @@ export function startHttpServer(options: ServerOptions = {}): Promise<http.Serve
             sendJson(404, { message: 'Markdown 文件不存在' })
             return
           }
-          const data = buildDocumentData(decodedPath)
+          const data = await buildDocumentData(decodedPath)
           sendJson(200, data)
           return
         }
@@ -1831,8 +898,9 @@ export function startHttpServer(options: ServerOptions = {}): Promise<http.Serve
               return
             }
           }
-          const sidebarData = buildSidebarData(scope, decodedPath)
-          const documentData = buildDocumentData(decodedPath)
+          const sidebarData = await sidebarFor(scope, decodedPath)
+          sidebarData.workspaceConfig = publicWorkspace(sidebarData.workspaceConfig)
+          const documentData = await buildDocumentData(decodedPath)
           sendJson(200, {
             ...sidebarData,
             ...documentData,
@@ -1849,8 +917,9 @@ export function startHttpServer(options: ServerOptions = {}): Promise<http.Serve
             sendText(404, 'Markdown 文件不存在')
             return
           }
-          const content = fs.readFileSync(fullPath, 'utf-8')
-          sendText(200, content)
+          const doc = await readDocument(getEffectiveWorkspaceBase(), decodedPath)
+          res.setHeader('ETag', '"' + doc.revision + '"')
+          sendText(200, doc.content)
           return
         }
 
@@ -1876,40 +945,16 @@ export function startHttpServer(options: ServerOptions = {}): Promise<http.Serve
         // 10. File List API
         if (pathname === '/md-list') {
           const scope = normalizeRelativePath(query.scope as string)
-          const files = scanMdFiles(scope)
+          const files = await listDocuments(getEffectiveWorkspaceBase(), scope, savedOptions.ignore?.())
           sendJson(200, files)
           return
         }
 
         // 11. Directories List API
         if (pathname === '/api/md/directories') {
-          const files = scanMdFiles('')
+          const files = await listDocuments(getEffectiveWorkspaceBase(), '', savedOptions.ignore?.())
           const dirs = computeDirectoriesFromFiles(files)
           sendJson(200, dirs)
-          return
-        }
-
-        // 12. Save Content API
-        if (pathname === '/api/md/save-content' && req.method === 'POST') {
-          const decodedPath = normalizeRelativePath(query.path as string)
-          if (!decodedPath) {
-            sendJson(400, { success: false, message: 'path 不能为空' })
-            return
-          }
-          const fullPath = resolveMarkdownPath(decodedPath)
-          if (!fullPath) {
-            sendJson(400, { success: false, message: '无效的文件路径' })
-            return
-          }
-          const dir = path.dirname(fullPath)
-          if (!fs.existsSync(dir)) {
-            fs.mkdirSync(dir, { recursive: true })
-          }
-          const body = await parseBodyJson()
-          const content = typeof body.content === 'string' ? body.content : ''
-          fs.writeFileSync(fullPath, content, 'utf-8')
-          evictDocument(fullPath)
-          sendJson(200, { success: true, path: decodedPath })
           return
         }
 
@@ -1918,13 +963,13 @@ export function startHttpServer(options: ServerOptions = {}): Promise<http.Serve
           const { lanIp, port, lanUrl, workspace, timestamp } = getServerStatus()
           sendJson(200, {
             status: 'ok',
-            running: isLanSharingState,
-            lanSharing: isLanSharingState,
+            running: isLanSharingEnabled(),
+            lanSharing: isLanSharingEnabled(),
             serverRunning: isHttpServerRunning(),
             lanIp,
             port,
             lanUrl,
-            workspace,
+            workspace: publicWorkspace(workspace),
             timestamp,
             uptime: serverStartTime > 0 ? (Date.now() - serverStartTime) / 1000 : process.uptime(),
           })
@@ -1933,134 +978,22 @@ export function startHttpServer(options: ServerOptions = {}): Promise<http.Serve
 
         // 14. Server Status API (GET /api/server/status)
         if (pathname === '/api/server/status') {
-          sendJson(200, getServerStatus())
-          return
-        }
-
-        // 15. Server Toggle / Start / Stop API (POST /api/server/toggle, /start, /stop)
-        if (
-          (pathname === '/api/server/toggle' || pathname === '/api/server/start' || pathname === '/api/server/stop') &&
-          req.method === 'POST'
-        ) {
-          // 仅允许本地请求操作启停，防止外部局域网访客恶意控制主机服务
-          if (!isLocalIp(req.socket.remoteAddress)) {
-            sendJson(403, {
-              success: false,
-              message: '仅允许主机本机 (127.0.0.1) 或桌面端控制服务启停',
-            })
-            return
-          }
-
-          const body = await parseBodyJson()
-          let targetRunning: boolean
-          if (pathname === '/api/server/start') {
-            targetRunning = true
-          } else if (pathname === '/api/server/stop') {
-            targetRunning = false
-          } else {
-            targetRunning = typeof body.enable === 'boolean' ? body.enable : !isLanSharingState
-          }
-
-          setLanSharing(targetRunning)
-          if (targetRunning) {
-            clearAllCache()
-          }
-
-          sendJson(200, {
-            success: true,
-            running: isLanSharingState,
-            lanSharing: isLanSharingState,
-            reloaded: targetRunning,
-            message: isLanSharingState ? '内网共享服务已开启（缓存已重载）' : '内网共享已暂停（仅限本机访问）',
-            status: getServerStatus(),
-          })
-          return
-        }
-
-        // 15.1 Window Controls HTTP API Fallback
-        if (pathname === '/api/window/minimize' && req.method === 'POST') {
-          if (!isLocalIp(clientIp)) {
-            sendJson(403, { success: false, message: '权限不足：仅本机窗口可控制窗口状态' })
-            return
-          }
-          savedOptions.onMinimize?.()
-          sendJson(200, { success: true })
-          return
-        }
-
-        if (pathname === '/api/window/maximize' && req.method === 'POST') {
-          if (!isLocalIp(clientIp)) {
-            sendJson(403, { success: false, message: '权限不足：仅本机窗口可控制窗口状态' })
-            return
-          }
-          const isMax = savedOptions.onMaximize ? savedOptions.onMaximize() : false
-          sendJson(200, { success: true, isMaximized: isMax })
-          return
-        }
-
-        if (pathname === '/api/window/is-maximized' && req.method === 'GET') {
-          const isMax = savedOptions.isMaximized ? savedOptions.isMaximized() : false
-          sendJson(200, { isMaximized: isMax })
-          return
-        }
-
-        if (pathname === '/api/window/close-preference' && req.method === 'GET') {
-          const pref = savedOptions.getClosePreference ? savedOptions.getClosePreference() : null
-          sendJson(200, { pref })
-          return
-        }
-
-        if (pathname === '/api/window/perform-close' && req.method === 'POST') {
-          if (!isLocalIp(clientIp)) {
-            sendJson(403, { success: false, message: '权限不足：仅本机窗口可控制窗口状态' })
-            return
-          }
-          const body = await parseBodyJson()
-          savedOptions.onClose?.(body.action, body.remember)
-          sendJson(200, { success: true })
-          return
-        }
-
-        if (pathname === '/api/window/close' && req.method === 'POST') {
-          if (!isLocalIp(clientIp)) {
-            sendJson(403, { success: false, message: '权限不足：仅本机窗口可控制窗口状态' })
-            return
-          }
-          savedOptions.onClose?.()
-          sendJson(200, { success: true })
-          return
-        }
-
-        if (pathname === '/api/window/new' && req.method === 'POST') {
-          if (!isLocalIp(clientIp)) {
-            sendJson(403, { success: false, message: '权限不足：仅本机管理员可新建窗口' })
-            return
-          }
-          const body = await parseBodyJson()
-          savedOptions.onNewWindow?.(body.path)
-          sendJson(200, { success: true })
-          return
-        }
-
-        if (pathname === '/api/app/restart' && req.method === 'POST') {
-          if (!isLocalIp(clientIp)) {
-            sendJson(403, { success: false, message: '权限不足：仅本机管理员可重启应用' })
-            return
-          }
-          sendJson(200, { success: true, message: 'Restarting...' })
-          setTimeout(() => {
-            savedOptions.onRestart?.()
-          }, 100)
+          const status = getServerStatus()
+          sendJson(200, { ...status, workspace: publicWorkspace(status.workspace) })
           return
         }
 
         // 16. Static Workspace Image Asset Serving (e.g. ./images/foo.png)
         const baseDir = getEffectiveWorkspaceBase()
-        const candidateAssetPath = path.resolve(baseDir, pathname.replace(/^\//, ''))
+        const candidateAssetPath = path.resolve(baseDir, decodeURIComponent(pathname.slice(1)))
         const relativePath = path.relative(baseDir, candidateAssetPath)
         const isContained = !relativePath.startsWith('..') && !path.isAbsolute(relativePath)
 
         if (isContained && fs.existsSync(candidateAssetPath) && fs.statSync(candidateAssetPath).isFile()) {
+          const parent = path.dirname(relativePath)
+          safePath(baseDir, parent === '.' ? '' : parent, 'directory')
+          const st = fs.lstatSync(candidateAssetPath)
+          if (st.isSymbolicLink() || st.nlink > 1) return sendText(403, 'Forbidden')
           const ext = path.extname(candidateAssetPath).toLowerCase()
           const mimeTypes: Record<string, string> = {
             '.png': 'image/png',
@@ -2071,12 +1004,10 @@ export function startHttpServer(options: ServerOptions = {}): Promise<http.Serve
             '.webp': 'image/webp',
             '.bmp': 'image/bmp',
             '.ico': 'image/x-icon',
-            '.css': 'text/css; charset=utf-8',
-            '.js': 'application/javascript; charset=utf-8',
-            '.json': 'application/json; charset=utf-8',
-            '.txt': 'text/plain; charset=utf-8',
           }
-          const contentType = mimeTypes[ext] || 'application/octet-stream'
+          const contentType = mimeTypes[ext]
+          if (!contentType) return sendText(404, 'Not found')
+          res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox")
           res.writeHead(200, { 'Content-Type': contentType })
           fs.createReadStream(candidateAssetPath).pipe(res)
           return
@@ -2086,7 +1017,7 @@ export function startHttpServer(options: ServerOptions = {}): Promise<http.Serve
         sendJson(404, { error: 'Not Found', pathname })
       } catch (err: any) {
         console.error('Server error on', pathname, err)
-        sendJson(500, { error: 'Internal Server Error', message: err.message || String(err) })
+        sendJson(500, { error: 'Internal Server Error', message: '请求失败，请刷新后重试' })
       }
     })
 

@@ -1,0 +1,17 @@
+{
+  "app": "MDPreviewTool.exe",
+  "packaged": true,
+  "version": "1.2.0",
+  "native": 80,
+  "readOnly": 24,
+  "port": 19282,
+  "verified": [
+    "isolated profile",
+    "desktop entry",
+    "preload",
+    "Markdown",
+    "packaged MCP discovery",
+    "document.read",
+    "revocation"
+  ]
+}
